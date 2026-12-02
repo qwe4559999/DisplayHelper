@@ -26,7 +26,9 @@ param(
 $ErrorActionPreference = "Stop"
 $src = Split-Path $PSScriptRoot -Parent
 if (-not $Out) { $Out = Join-Path $src "dist\DisplayHelper-portable" }
+if (-not [IO.Path]::IsPathRooted($Out)) { $Out = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $Out)) }
 if (-not $Zip) { $Zip = "$Out.zip" }
+if (-not [IO.Path]::IsPathRooted($Zip)) { $Zip = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $Zip)) }
 
 if (-not $Python) {
     $venvPy = Join-Path $src ".venv\Scripts\python.exe"

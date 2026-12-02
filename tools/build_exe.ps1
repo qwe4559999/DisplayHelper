@@ -14,6 +14,8 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $OutPath) {
     $OutPath = Join-Path $root "dist\DisplayHelper.exe"
+} elseif (-not [IO.Path]::IsPathRooted($OutPath)) {
+    $OutPath = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutPath))
 }
 
 $outDir = Split-Path $OutPath -Parent

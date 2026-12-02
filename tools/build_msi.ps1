@@ -14,7 +14,9 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $StageDir) { $StageDir = Join-Path $root "dist\DisplayHelper-portable" }
+if (-not [IO.Path]::IsPathRooted($StageDir)) { $StageDir = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $StageDir)) }
 if (-not $Out) { $Out = Join-Path $root "dist\DisplayHelper-v$Version-setup.msi" }
+if (-not [IO.Path]::IsPathRooted($Out)) { $Out = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $Out)) }
 
 if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
     throw "未找到 wix CLI (WiX v4/v5)。请先安装: dotnet tool install --global wix"
