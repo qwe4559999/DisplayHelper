@@ -1,0 +1,57 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Display Helper"
+           Manufacturer="DisplayHelper"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="6F8A3E21-4B7C-4D9A-9E12-7C3B8D5A1E42"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Display Helper is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="DisplayHelper" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppProgramMenuFolder" Name="Display Helper" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="Display Helper" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="AppShortcuts" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**" />
+    </ComponentGroup>
+
+    <Component Id="AppShortcuts" Directory="AppProgramMenuFolder" Guid="8A4E19B2-3C7D-4F10-A5B8-91E2D3C4F5A6">
+      <RegistryValue Root="HKCU"
+                     Key="Software\DisplayHelper"
+                     Name="installed"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+      <Shortcut Id="StartMenuShortcut"
+                Name="Display Helper"
+                Description="Display Calibration and Helper Utility"
+                Target="[INSTALLFOLDER]DisplayHelper.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <Shortcut Id="DesktopShortcut"
+                Directory="DesktopFolder"
+                Name="Display Helper"
+                Description="Display Calibration and Helper Utility"
+                Target="[INSTALLFOLDER]DisplayHelper.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <Shortcut Id="UninstallShortcut"
+                Name="Uninstall Display Helper"
+                Description="Uninstall Display Helper"
+                Target="[System64Folder]msiexec.exe"
+                Arguments="/x [ProductCode]" />
+      <RemoveFolder Id="RemoveAppProgramMenuFolder" On="uninstall" />
+    </Component>
+  </Fragment>
+</Wix>

@@ -1,0 +1,70 @@
+name: Release Portable & MSI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}" }
+          if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
+          $semver = $tag.TrimStart("v") -replace '[^0-9.].*$', ''
+          if ($semver -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $semver = "1.0.0" }
+          "VERSION=$tag" >> $env:GITHUB_ENV
+          "SEMVER=$semver" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Bootstrap venv and upstream runtime
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install -q --upgrade pip requests
+          .\.venv\Scripts\python.exe -OO patch\updater.py --init --no-selfcheck
+          .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-stealth.txt
+
+      - name: Verify Python syntax & updater checks
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -m py_compile launcher.py stealth_main.py patch\*.py
+
+      - name: Build native DisplayHelper.exe & portable zip
+        shell: pwsh
+        run: |
+          .\tools\打包便携版.ps1 -Out ".\dist\DisplayHelper-portable" -Zip ".\dist\DisplayHelper-${{ env.VERSION }}-portable.zip"
+
+      - name: Install WiX Toolset & build MSI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.*
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          .\tools\build_msi.ps1 -Version "${{ env.SEMVER }}" -StageDir ".\dist\DisplayHelper-portable" -Out ".\dist\DisplayHelper-${{ env.VERSION }}-setup.msi"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/DisplayHelper-${{ env.VERSION }}-portable.zip
+            dist/DisplayHelper-${{ env.VERSION }}-setup.msi
+          generate_release_notes: true

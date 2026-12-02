@@ -1,0 +1,78 @@
+# ==============================================================================
+# Clean Overlay Repository .gitignore
+# Only custom overlay code (launcher.py, stealth_main.py, patch/, tools/,
+# 启动.bat, requirements-stealth.txt, README.md, NOTICE.md, LICENSE.txt) is
+# tracked. Upstream ok-wuthering-waves files are synced at setup/update time via
+# patch/updater.py.
+# ==============================================================================
+
+# --- Upstream ok-wuthering-waves managed files & dev dirs ---
+/src/
+/assets/
+/i18n/
+/icons/
+/ok_templates/
+/tests/
+/docs/
+/readme/
+/config.py
+/main.py
+/main_debug.py
+/main_web.py
+/main_web_debug.py
+/requirements.txt
+/pyproject.toml
+/setup.py
+/mkdocs.yml
+/pyappify.yml
+/run_test.py
+/run_tests.ps1
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/release.yml
+/CONTRIBUTING.md
+/AGENTS.md
+/deploy.txt
+/.gitattributes
+
+# --- Runtime, personal configs, logs, cache & local state ---
+/configs/
+/logs/
+/screenshots/
+/click_screenshots/
+/cache/
+/assets_backup/
+/dist/
+/build/
+/.update_backup/
+/.update_manifest.json
+/.update_repo_gitignore
+/ok_import/
+/ok_tasks/
+/working/
+/working_images/
+/updates/
+/update/
+/*.lnk
+
+# --- Python environments & bytecode ---
+/.venv/
+/venv/
+/runtime/
+/python/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# --- IDE / Agent / Local tooling ---
+/.vscode/
+/.idea/
+/.agents/
+/.codex/
+/.claude/
+/CLAUDE.md
+/issue*.json
+/thread_dumps.txt

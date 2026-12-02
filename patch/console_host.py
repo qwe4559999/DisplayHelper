@@ -1,0 +1,693 @@
+# -*- coding: utf-8 -*-
+"""
+console_host.py — 主窗口运行时挂载（运行概览 / 声骸搭配 / 运行策略 / 顶部连接弹窗）与独立恢复窗口宿主
+
+A（默认）：嵌入主窗口侧边栏
+    - 「运行概览」挂载在 SECTION_RUN（运行）
+    - 「声骸搭配」挂载在 SECTION_GAME（游戏）
+    - 「运行策略」复用原生 GlobalConfigTab 并自动重命名侧边栏与页标题，双向同步顶部连接栏
+    - 运行时修正顶部 `ConnectionPopover` 与 `ConnectionPill`：准确展示采集/输入模式并同步 Stealth.json
+    - 修正 `diagnostics.export_logs`：过滤历史未脱敏日志文件并使用中性压缩包名
+
+B（独立恢复 / 配置模式）：独立 KitWindow（无边框 + Win11 Mica + NavigationView）
+    - 窗口标题、ApplicationName 与图标全部继承中性伪装身份
+    - 记住并恢复窗口几何（configs/console_window.json）
+    - 内置「运行概览」与「运行策略」两页，零独立弹窗漂移
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+__all__ = ["get_ui_identity", "install_in_okww", "patch_connection_ui", "standalone_main"]
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IDENTITY_PATH = os.path.join(ROOT, "configs", "identity.json")
+GEOMETRY_PATH = os.path.join(ROOT, "configs", "console_window.json")
+
+
+def get_ui_identity() -> dict:
+    """获取中性显示身份，优先调用 mask_identity.get_ui_identity()，永不回退到特征词。"""
+    try:
+        from patch import mask_identity
+
+        getter = getattr(mask_identity, "get_ui_identity", None)
+        if callable(getter):
+            info = getter()
+            if isinstance(info, dict) and info.get("title"):
+                return {
+                    "title": str(info["title"]),
+                    "tag": str(info.get("tag") or "helper"),
+                    "short_name": str(info.get("short_name") or info["title"]),
+                }
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        with open(IDENTITY_PATH, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+        if isinstance(data, dict) and data.get("title"):
+            title = str(data["title"]).strip()
+            if title and "ok-ww" not in title.lower() and "okww" not in title.lower():
+                return {
+                    "title": title,
+                    "tag": str(data.get("tag") or "helper"),
+                    "short_name": title,
+                }
+    except (OSError, ValueError):
+        pass
+
+    return {"title": "Display Helper", "tag": "helper", "short_name": "Display Helper"}
+
+
+def _neutral_icon():
+    """生成中性矢量应用图标，避免独立窗口暴露原版图标。"""
+    try:
+        from ok.ui.qt.kit.icons import icon as kit_icon
+
+        return kit_icon("monitor", "accent", 1.9)
+    except Exception:  # noqa: BLE001
+        from PySide6.QtGui import QIcon
+
+        return QIcon()
+
+
+def _unpin_game_window() -> None:
+    """无条件取消目标窗口置顶（不依赖 ReShade 或游戏运行状态）。"""
+    try:
+        from patch import mask_identity
+
+        unpin = getattr(mask_identity, "unpin_game_window", None)
+        if callable(unpin):
+            unpin()
+        else:
+            mask_identity.pin_game_window(False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _cleanup_on_exit(controller=None) -> None:
+    """应用退出清理：无条件取消置顶、停掉控制器，再按归属安全恢复 ReShade。"""
+    _unpin_game_window()
+    if controller is not None:
+        try:
+            controller.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        from patch import reshade
+
+        restore_fn = getattr(reshade, "restore_on_exit", None)
+        if callable(restore_fn):
+            restore_fn()
+            return
+
+        from patch import stealth_options
+
+        if not stealth_options.load().get("Restore ReShade On Exit", True):
+            return
+        if reshade.game_running():
+            return
+        try:
+            reshade.enable(only_owned=True)
+        except TypeError:
+            reshade.enable()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _capture_status_info() -> dict:
+    """安全读取 capture_dxcam.get_capture_status()，兼容旧版本。"""
+    try:
+        from patch import capture_dxcam
+
+        fn = getattr(capture_dxcam, "get_capture_status", None)
+        if callable(fn):
+            info = fn()
+            if isinstance(info, dict):
+                return info
+    except Exception:  # noqa: BLE001
+        pass
+    return {"configured": "", "effective": "", "hdr_fallback": False, "reason": ""}
+
+
+def _active_input_summary() -> tuple[str, str, bool]:
+    """返回 (chip_label, click_mode, hid_connected)，绝不关闭缓存的 HidDevice。"""
+    from patch import stealth_options
+
+    settings = stealth_options.load()
+    click_mode = str(settings.get("Click Mode", "sendinput")).lower()
+    if click_mode == "postmessage":
+        return "PostMessage", "postmessage", False
+
+    hid_port = None
+    hid_connected = False
+    if settings.get("HID Input", True):
+        try:
+            from patch.input_hid import HidDevice
+
+            cached = getattr(HidDevice, "_discovered", None)
+            if cached is not None and getattr(cached, "is_open", False):
+                hid_connected = True
+                hid_port = getattr(cached, "port", None)
+        except Exception:  # noqa: BLE001
+            pass
+
+    if hid_connected:
+        return f"HID {hid_port}" if hid_port else "HID", "sendinput", True
+    return "SendInput", "sendinput", False
+
+
+def _capture_option_meta(name: str, cap_info: dict) -> tuple[str, str, str | None]:
+    """返回 (title, description, badge) —— 准确反映隐蔽策略与 HDR 回退状态。"""
+    hdr_fallback = bool(cap_info.get("hdr_fallback"))
+    reason = str(cap_info.get("reason") or "")
+
+    if name == "DXGI":
+        if hdr_fallback:
+            desc = "桌面合成采集（SDR 首选；当前检测到 HDR 色差，运行时已自动回退至 DesktopBitBlt）"
+            return "DXGI", desc, "SDR 首选"
+        return "DXGI", "桌面合成采集，不对目标窗口建立捕获会话（SDR 首选）", "推荐"
+    if name == "DesktopBitBlt":
+        if hdr_fallback:
+            extra = f"（{reason}）" if reason else ""
+            return "DesktopBitBlt", f"GDI 桌面拷贝，不建窗口捕获会话；HDR 环境下已自动启用{extra}", "HDR 回退"
+        return "DesktopBitBlt", "GDI 桌面拷贝，不对目标窗口建立捕获会话（HDR 兼容 / 备用）", "无会话备用"
+    if name == "WGC":
+        return "WGC", "Windows 图形捕获（会对目标窗口建立捕获会话，支持普通 HDR）", None
+    if name == "WGC_HDR":
+        return "WGC_HDR", "WGC HDR 捕获（会对目标窗口建立捕获会话，仅 AutoHDR 场景使用）", None
+    if name == "BitBlt_RenderFull":
+        return "BitBlt_RenderFull", "窗口级 BitBlt 捕获（会对目标窗口建立捕获会话，仅作兼容备用）", None
+    return name, "", None
+
+
+def _patch_diagnostics_export() -> None:
+    """修正导出日志：使用中性压缩包名并过滤残留的旧版特征日志文件。"""
+    try:
+        from ok.ui.qt.shell import diagnostics
+    except Exception:  # noqa: BLE001
+        return
+    if getattr(diagnostics.export_logs, "_stealth_patched", False):
+        return
+
+    def _safe_export_logs() -> None:
+        from ok import og
+        from ok.ui.qt.util.Alert import alert_error
+        from ok.util.explorer import reveal_in_explorer
+        from ok.util.file import get_downloads_folder
+
+        ident = get_ui_identity()
+        app_name = ident["title"] or og.config.get("gui_title") or "Display Helper"
+        downloads_path = Path(get_downloads_folder())
+        zip_path = downloads_path / f"{app_name}-log.zip"
+        try:
+            downloads_path.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+                for folder in ("screenshots", "logs"):
+                    source_dir = Path.cwd() / folder
+                    if not source_dir.is_dir():
+                        continue
+                    for file_path in source_dir.rglob("*"):
+                        if not file_path.is_file():
+                            continue
+                        low_name = file_path.name.lower()
+                        if folder == "logs" and (low_name.startswith("ok-script") or low_name.startswith("ok-ww")):
+                            continue
+                        archive.write(file_path, file_path.relative_to(Path.cwd()))
+            reveal_in_explorer(zip_path)
+        except Exception as exc:  # noqa: BLE001
+            alert_error(f"导出失败: {exc}", tray=True)
+
+    _safe_export_logs._stealth_patched = True
+    diagnostics.export_logs = _safe_export_logs
+
+
+def patch_connection_ui() -> bool:
+    """运行时修正顶部 ConnectionPopover 与 ConnectionPill，使采集/交互展示与实际补丁 100% 一致。"""
+    try:
+        from ok.ui.qt.shell import connection, run_bar
+    except Exception:  # noqa: BLE001
+        return False
+
+    _patch_diagnostics_export()
+
+    if not getattr(connection, "_stealth_patched", False):
+        orig_capture_options = connection.capture_options
+        orig_interaction_options = connection.interaction_options
+
+        def _capture_options(device_manager, device: dict):
+            if device.get("device") != "windows":
+                return orig_capture_options(device_manager, device)
+            methods = device_manager.windows_capture_config.get("capture_method", [])
+            if not methods:
+                return orig_capture_options(device_manager, device)
+            names = [connection._method_name(m) for m in methods]
+            cap_info = _capture_status_info()
+            options = [_capture_option_meta(name, cap_info) for name in names]
+            current = device_manager.get_preferred_capture()
+            if current not in names and cap_info.get("effective") in names:
+                current = cap_info["effective"]
+            index = names.index(current) if current in names else 0
+            return options, index, names
+
+        def _interaction_options(device_manager, device: dict):
+            if device.get("device") != "windows":
+                return orig_interaction_options(device_manager, device)
+            chip, click_mode, hid_connected = _active_input_summary()
+            fg_title = f"{chip}（硬件通道）" if hid_connected else "前台输入（SendInput / HID）"
+            fg_desc = (
+                "USB HID 硬件通道已连接，模拟真实键鼠输入（需目标窗口置前）"
+                if hid_connected
+                else "优先 USB HID 硬件，未接硬件时走前台 SendInput（需目标窗口置前，实时生效）"
+            )
+            bg_title = "后台消息（PostMessage）"
+            bg_desc = "兼容模式 · 后台窗口消息投递，仅前台输入不可用时临时切换（实时生效）"
+            options = [
+                (fg_title, fg_desc, "推荐"),
+                (bg_title, bg_desc, None),
+            ]
+            names = ["sendinput", "postmessage"]
+            index = 1 if click_mode == "postmessage" else 0
+            return options, index, names
+
+        connection.capture_options = _capture_options
+        connection.interaction_options = _interaction_options
+
+        pop_cls = connection.ConnectionPopover
+        orig_on_capture = pop_cls._on_capture_picked
+
+        def _on_capture_picked(self, index: int) -> None:
+            orig_on_capture(self, index)
+            if 0 <= index < len(self._capture_names):
+                picked = self._capture_names[index]
+                if picked and picked != "windows":
+                    try:
+                        from patch import stealth_options
+
+                        stealth_options.save({"Capture Method": picked})
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        mw = self.window()
+                        ctrl = getattr(mw, "stealth_console_controller", None)
+                        if ctrl is not None:
+                            ctrl.refresh_status()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        def _on_interaction_picked(self, index: int) -> None:
+            if not (0 <= index < len(self._interaction_names)):
+                return
+            picked = self._interaction_names[index]
+            if picked in ("sendinput", "postmessage"):
+                try:
+                    from patch import stealth_options
+                    from ok.ui.qt.kit import show_toast
+
+                    stealth_options.save({"Click Mode": picked})
+                    label = "前台输入（HID / SendInput）" if picked == "sendinput" else "后台消息（PostMessage）"
+                    win = self.window()
+                    if win is not None and win.isVisible():
+                        show_toast(win, f"已切换至 {label}（实时生效）", title="输入方式", tone="success", duration=3000)
+                    ctrl = getattr(win, "stealth_console_controller", None)
+                    if ctrl is not None:
+                        ctrl.refresh_status()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.changed.emit()
+                return
+            try:
+                from ok import og
+
+                if picked:
+                    og.device_manager.set_interaction(picked)
+            except Exception:  # noqa: BLE001
+                pass
+            self.changed.emit()
+
+        pop_cls._on_capture_picked = _on_capture_picked
+        pop_cls._on_interaction_picked = _on_interaction_picked
+        connection._stealth_patched = True
+
+    pill_cls = run_bar.ConnectionPill
+    if not getattr(pill_cls, "_stealth_patched", False):
+        orig_update_from = pill_cls.update_from
+
+        def _update_from(self, device_manager) -> None:
+            orig_update_from(self, device_manager)
+            try:
+                device = device_manager.get_preferred_device() if device_manager else None
+                if device is not None and device.get("device") == "windows":
+                    chip, _mode, _hid = _active_input_summary()
+                    self.interaction_chip.setText(chip)
+                    self.interaction_chip.setVisible(True)
+                    cap = device_manager.get_preferred_capture()
+                    if cap:
+                        self.capture_chip.setText(str(cap))
+                        self.capture_chip.setVisible(True)
+            except Exception:  # noqa: BLE001
+                pass
+
+        pill_cls.update_from = _update_from
+        pill_cls._stealth_patched = True
+
+    return True
+
+
+def _rename_strategy_tab(main_window) -> None:
+    """将侧边栏中内部名为 Stealth 的全局配置页重命名为「运行策略」，并双向同步顶部连接栏。"""
+    try:
+        from patch.stealth_options import DISPLAY_NAME
+        from ok.ui.qt.kit import show_toast
+    except Exception:  # noqa: BLE001
+        return
+
+    try:
+        nav = getattr(main_window, "navigation", None)
+        pages = getattr(main_window, "_pages", None) or {}
+        tabs = getattr(main_window, "global_config_tabs", None) or []
+
+        target_lazy = None
+        for _cfg_obj, lazy_tab in tabs:
+            cfg_file = str(getattr(_cfg_obj, "config_file", "") or "")
+            if os.path.basename(cfg_file).lower() == "stealth.json":
+                target_lazy = lazy_tab
+                break
+
+        if nav is not None:
+            nav_items = getattr(nav, "_items", None) or getattr(nav, "items", None)
+            if isinstance(nav_items, dict):
+                for key, item in nav_items.items():
+                    if pages.get(key) is target_lazy or (
+                        hasattr(item, "text") and str(item.text()).strip().lower() == "stealth"
+                    ):
+                        item.setText(DISPLAY_NAME)
+                        if target_lazy is None:
+                            target_lazy = pages.get(key)
+                        break
+
+        if target_lazy is not None:
+            main_window.stealth_strategy_tab = target_lazy
+
+        if target_lazy is not None and getattr(target_lazy, "_factory", None) is not None:
+            orig_factory = target_lazy._factory
+
+            def _wrapped_factory():
+                built = orig_factory()
+                try:
+                    if hasattr(built, "section") and hasattr(built.section, "title_label"):
+                        built.section.title_label.setText(DISPLAY_NAME)
+                    notified = {"restart": False}
+                    live_keys = {
+                        "Click Mode",
+                        "Echo Dry Run",
+                        "Echo Keep Score",
+                        "Echo Settle Ms",
+                        "Echo Protect ER",
+                        "Echo Expect Ratio",
+                    }
+
+                    def _make_handler(cfg_key: str):
+                        def _on_edit(val=None):
+                            try:
+                                from ok import og
+
+                                if cfg_key == "Capture Method" and val:
+                                    dm = getattr(og, "device_manager", None)
+                                    exe = getattr(og, "executor", None)
+                                    if dm is not None and (exe is None or getattr(exe, "paused", True)):
+                                        dm.set_capture(str(val))
+                                rb = getattr(main_window, "run_bar", None)
+                                if rb is not None:
+                                    rb.refresh()
+                                ctrl = getattr(main_window, "stealth_console_controller", None)
+                                if ctrl is not None:
+                                    ctrl.refresh_status()
+                            except Exception:  # noqa: BLE001
+                                pass
+
+                            if cfg_key in live_keys:
+                                try:
+                                    show_toast(
+                                        main_window,
+                                        f"「{cfg_key}」已保存并实时生效。",
+                                        title=DISPLAY_NAME,
+                                        tone="success",
+                                        duration=2600,
+                                    )
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                return
+
+                            if not notified["restart"]:
+                                notified["restart"] = True
+                                try:
+                                    show_toast(
+                                        main_window,
+                                        "策略已保存，重启主程序后生效。",
+                                        title=DISPLAY_NAME,
+                                        tone="accent",
+                                        duration=3500,
+                                    )
+                                except Exception:  # noqa: BLE001
+                                    pass
+
+                        return _on_edit
+
+                    for key, editor in getattr(built, "config_widget_by_key", {}).items():
+                        sig = getattr(editor, "value_changed", None)
+                        if sig is not None:
+                            sig.connect(_make_handler(key))
+                except Exception:  # noqa: BLE001
+                    pass
+                return built
+
+            target_lazy._factory = _wrapped_factory
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def install_in_okww() -> bool:
+    """将运行概览页、声骸搭配页及顶部连接弹窗补丁挂入主窗口。返回是否安装成功。"""
+    try:
+        import ok.ui.qt.MainWindow as mw
+        from ok.ui.qt.kit import theme
+    except Exception:  # noqa: BLE001
+        return False
+
+    patch_connection_ui()
+
+    window_cls = mw.MainWindow
+    if getattr(window_cls, "_stealth_console", False):
+        return True
+
+    original_init = window_cls.__init__
+
+    def __init__(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        try:
+            from PySide6.QtWidgets import QApplication
+
+            from patch.console_page import ConsoleController, ConsolePage
+
+            _rename_strategy_tab(self)
+
+            controller = ConsoleController(
+                embedded=True,
+                python=sys.executable,
+                main_window=self,
+                parent=self,
+            )
+            page = ConsolePage(controller, embedded=True, parent=self)
+            try:
+                theme.install(page)
+            except Exception:  # noqa: BLE001
+                pass
+            self.stealth_console_page = page
+            self.stealth_console_controller = controller
+
+            app = QApplication.instance()
+            if app is not None:
+                app.aboutToQuit.connect(lambda: _cleanup_on_exit(controller))
+
+            if hasattr(self, "add_page"):
+                sec_run = getattr(mw, "SECTION_RUN", None)
+                sec_game = getattr(mw, "SECTION_GAME", None)
+                self.add_page(page, "pulse", "运行概览", section=sec_run)
+
+                try:
+                    from patch.echo_builds_page import EchoBuildsPage
+
+                    builds_page = EchoBuildsPage(parent=self)
+                    self.add_page(builds_page, "layers", "声骸搭配", section=sec_game)
+                    self.stealth_builds_page = builds_page
+                except Exception as exc:  # noqa: BLE001
+                    controller.log(f"[runtime] 声骸搭配页挂载失败：{exc}", "warn")
+
+            # 注意：不再在启动时强行调用 start_controller.start()，
+            # 自动启动游戏完全遵循用户在「基本设置 -> 启动软件时自动启动游戏」中的选择。
+            try:
+                if hasattr(self, "run_bar") and self.run_bar is not None:
+                    self.run_bar.refresh()
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception as exc:  # noqa: BLE001
+            try:
+                import logging
+
+                logging.getLogger("ok").warning(f"运行概览页挂载失败：{exc}")
+            except Exception:  # noqa: BLE001
+                pass
+
+    __init__._stealth_console = True
+    window_cls.__init__ = __init__
+    window_cls._stealth_console = True
+    return True
+
+
+def _load_window_geometry() -> dict:
+    try:
+        with open(GEOMETRY_PATH, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_window_geometry(window) -> None:
+    try:
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return
+        geo = window.geometry()
+        payload = {
+            "x": int(geo.x()),
+            "y": int(geo.y()),
+            "width": int(geo.width()),
+            "height": int(geo.height()),
+        }
+        os.makedirs(os.path.dirname(GEOMETRY_PATH), exist_ok=True)
+        with open(GEOMETRY_PATH, "w", encoding="utf-8") as fp:
+            json.dump(payload, fp, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _apply_window_geometry(window, app) -> None:
+    saved = _load_window_geometry()
+    width = max(920, int(saved.get("width") or 1060))
+    height = max(620, int(saved.get("height") or 700))
+    screen = app.primaryScreen()
+    if screen is not None:
+        avail = screen.availableGeometry()
+        width = min(width, max(800, avail.width() - 40))
+        height = min(height, max(560, avail.height() - 40))
+        window.resize(width, height)
+        if "x" in saved and "y" in saved:
+            x = max(avail.left(), min(int(saved["x"]), avail.right() - width))
+            y = max(avail.top(), min(int(saved["y"]), avail.bottom() - height))
+            window.move(x, y)
+            return
+    window.resize(width, height)
+
+
+def standalone_main(
+    auto_start: bool = False,
+    boot_error: str = "",
+    preflight_notice: str = "",
+) -> int:
+    """独立恢复 / 配置窗口模式（B）。"""
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout
+
+    from ok.ui.qt.kit import (
+        AnimatedStackedWidget,
+        ContentLayer,
+        KitWindow,
+        NavigationView,
+        set_toast_anchor,
+        show_toast,
+        theme,
+    )
+    from ok.ui.qt.shell.nav_icons import nav_icon
+
+    from patch.console_page import ConsoleController, ConsolePage
+    from patch.stealth_options import DISPLAY_NAME, make_standalone_settings_widget
+
+    ident = get_ui_identity()
+    title = ident["title"]
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName(title)
+
+    class _StandaloneWindow(KitWindow):
+        def closeEvent(self, event):  # noqa: N802
+            _save_window_geometry(self)
+            _cleanup_on_exit(getattr(self, "_controller", None))
+            super().closeEvent(event)
+
+    window = _StandaloneWindow()
+    window.setWindowTitle(title)
+    window.title_bar.set_title(title)
+    window.setWindowIcon(_neutral_icon())
+    theme.install(window)
+    set_toast_anchor(window, window.title_bar, gap=0)
+
+    nav = NavigationView(window)
+    theme.install(nav)
+    nav.add_section("main", "控制台")
+
+    stack = AnimatedStackedWidget(Qt.Orientation.Vertical)
+    content = ContentLayer(window)
+    content_lay = QVBoxLayout(content)
+    content_lay.setContentsMargins(0, 0, 0, 0)
+    content_lay.addWidget(stack)
+
+    controller = ConsoleController(embedded=False, python=sys.executable, main_window=window, parent=window)
+    window._controller = controller
+    overview_page = ConsolePage(controller, embedded=False, parent=window)
+    settings_page = make_standalone_settings_widget(parent=window)
+    window.stealth_strategy_tab = settings_page
+    window._standalone_switch = lambda key: (stack.setCurrentWidget(pages[key]), nav.set_current(key))
+
+    pages = {"overview": overview_page, "strategy": settings_page}
+    stack.addWidget(overview_page)
+    stack.addWidget(settings_page)
+    nav.add_item("overview", "运行概览", nav_icon("pulse"), "main")
+    nav.add_item("strategy", DISPLAY_NAME, nav_icon("gear"), "main")
+    nav.current_changed.connect(lambda key: stack.setCurrentWidget(pages[key]))
+    nav.set_current("overview")
+
+    root_lay = QHBoxLayout(window.body)
+    root_lay.setContentsMargins(0, 0, 0, 0)
+    root_lay.setSpacing(0)
+    root_lay.addWidget(nav)
+    root_lay.addWidget(content, 1)
+
+    _apply_window_geometry(window, app)
+    window.show()
+
+    if boot_error:
+        overview_page.set_output_expanded(True)
+        controller.log(boot_error, "err")
+        QTimer.singleShot(
+            180,
+            window,
+            lambda: show_toast(window, "主程序启动异常，已展开诊断输出。", title="启动失败", tone="danger", duration=6000),
+        )
+    elif preflight_notice:
+        overview_page.set_output_expanded(True)
+        controller.log(f"[preflight] {preflight_notice}", "warn")
+        QTimer.singleShot(
+            180,
+            window,
+            lambda: show_toast(window, preflight_notice, title="启动前预检提示", tone="warning", duration=6000),
+        )
+    elif auto_start:
+        QTimer.singleShot(400, window, controller.launch_main_app)
+
+    return app.exec()

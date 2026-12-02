@@ -1,0 +1,6 @@
+# 反检测补丁额外依赖（上游 requirements.txt 不含）
+#
+# dxcam: D3D11 Desktop Duplication 采集。上游 DXGI 走 d3dshot，
+#        而 d3dshot 在 Python 3.13 上构建失败，所以换成 dxcam。
+#        没有它也能跑，只是采集会退到 WGC。
+dxcam>=0.3.0
