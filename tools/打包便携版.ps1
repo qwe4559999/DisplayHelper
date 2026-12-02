@@ -99,10 +99,15 @@ Push-Location $Out
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "依赖导入失败" }
 
 $env:OKWW_BOOT_TEST = "1"
-& "$Out\runtime\python.exe" -OO stealth_main.py 2>&1 | Select-Object -Last 2
+$env:QT_QPA_PLATFORM = "offscreen"
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& "$Out\runtime\python.exe" -OO stealth_main.py 2>&1 | Select-Object -Last 5
 $code = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
 Pop-Location
-Remove-Item Env:OKWW_BOOT_TEST
+Remove-Item Env:OKWW_BOOT_TEST -ErrorAction SilentlyContinue
+Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
 if ($code -ne 0) { throw "启动冒烟测试失败 exit=$code" }
 
 Step "5.5/6 清掉冒烟测试产生的运行时文件 + 校验 bat 编码"
