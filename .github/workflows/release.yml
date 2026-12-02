@@ -61,7 +61,7 @@ jobs:
       - name: Install WiX Toolset & build MSI
         shell: pwsh
         run: |
-          dotnet tool install --global wix --version 5.*
+          dotnet tool update --global wix --version 5.*
           $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           .\tools\build_msi.ps1 -Version "${{ env.SEMVER }}" -StageDir ".\dist\DisplayHelper-portable" -Out ".\dist\DisplayHelper-${{ env.VERSION }}-setup.msi"
 

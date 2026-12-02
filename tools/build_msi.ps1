@@ -37,7 +37,7 @@ $wxs = Join-Path $PSScriptRoot "installer.wxs"
 $wixArgs = @(
     "build", $wxs,
     "-arch", "x64",
-    "-sice:ICE38", "-sice:ICE64", "-sice:ICE91",
+    "-pdbtype", "none",
     "-d", "ProductVersion=$Version",
     "-d", "StageDir=$StageDir",
     "-o", $Out
