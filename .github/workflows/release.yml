@@ -17,6 +17,9 @@ permissions:
 jobs:
   build-release:
     runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - name: Resolve version
         shell: pwsh
@@ -37,13 +40,15 @@ jobs:
 
       - name: Bootstrap venv and upstream runtime
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python -m venv .venv
           .\.venv\Scripts\python.exe -m pip install -q --upgrade pip requests
-          .\.venv\Scripts\python.exe -OO patch\updater.py --init --no-selfcheck
+          .\.venv\Scripts\python.exe -OO patch\updater.py --init --source api --no-selfcheck
           .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-stealth.txt
 
-      - name: Verify Python syntax & updater checks
+      - name: Verify Python syntax & overlay files
         shell: pwsh
         run: |
           .\.venv\Scripts\python.exe -m py_compile launcher.py stealth_main.py patch\*.py

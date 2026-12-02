@@ -64,14 +64,20 @@ def get_ui_identity() -> dict:
 
 
 def _neutral_icon():
-    """生成中性矢量应用图标，避免独立窗口暴露原版图标。"""
+    """加载自定义矢量渲染图标（优先 .ico/.png），缺失时回退到中性矢量图标。"""
+    from PySide6.QtGui import QIcon
+
+    for filename in ("app_icon.ico", "app_icon.png"):
+        candidate = os.path.join(ROOT, "patch", "assets", filename)
+        if os.path.isfile(candidate):
+            icon = QIcon(candidate)
+            if not icon.isNull():
+                return icon
     try:
         from ok.ui.qt.kit.icons import icon as kit_icon
 
         return kit_icon("monitor", "accent", 1.9)
     except Exception:  # noqa: BLE001
-        from PySide6.QtGui import QIcon
-
         return QIcon()
 
 

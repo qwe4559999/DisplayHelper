@@ -35,6 +35,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+
 REPO_SLUG = "ok-oldking/ok-wuthering-waves"
 BRANCH = "master"
 ARCHIVE_URL = f"https://github.com/{REPO_SLUG}/archive/refs/heads/{BRANCH}.zip"
@@ -152,7 +159,11 @@ def fetch_api_tree(include_assets: bool = True, mirror: str | None = None) -> di
     import requests
 
     url = _apply_mirror(API_TREE, mirror)
-    resp = requests.get(url, timeout=40, headers={"User-Agent": "okww-updater"})
+    headers = {"User-Agent": "okww-updater"}
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    resp = requests.get(url, timeout=40, headers=headers)
     if resp.status_code == 403:
         raise SystemExit(
             "GitHub API 限流（未登录每小时 60 次）。请改用默认归档模式，或配置 OKWW_GITHUB_PROXY 镜像后重试。"

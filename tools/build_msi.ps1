@@ -32,7 +32,24 @@ if ($outDir -and -not (Test-Path $outDir)) {
 if (Test-Path $Out) { Remove-Item -Force $Out }
 
 $wxs = Join-Path $PSScriptRoot "installer.wxs"
-& wix build $wxs -arch x64 -d "ProductVersion=$Version" -d "StageDir=$StageDir" -o $Out
+$wixArgs = @(
+    "build", $wxs,
+    "-arch", "x64",
+    "-sice:ICE38", "-sice:ICE64", "-sice:ICE91",
+    "-d", "ProductVersion=$Version",
+    "-d", "StageDir=$StageDir",
+    "-o", $Out
+)
+$iconCandidates = @(
+    (Join-Path $StageDir "patch\assets\app_icon.ico"),
+    (Join-Path $root "patch\assets\app_icon.ico")
+)
+$iconPath = $iconCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($iconPath) {
+    $wixArgs += @("-d", "IconPath=$iconPath")
+}
+
+& wix @wixArgs
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Out)) {
     throw "wix build 失败 (exit=$LASTEXITCODE)"
 }

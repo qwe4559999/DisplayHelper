@@ -35,7 +35,14 @@ if (-not (Test-Path $src)) {
     throw "未找到源码: $src"
 }
 
-& $csc /nologo /target:winexe /optimize+ /platform:anycpu "/out:$OutPath" $src
+$cscArgs = @("/nologo", "/target:winexe", "/optimize+", "/platform:anycpu", "/out:$OutPath")
+$icon = Join-Path $root "patch\assets\app_icon.ico"
+if (Test-Path $icon) {
+    $cscArgs += "/win32icon:$icon"
+}
+$cscArgs += $src
+
+& $csc @cscArgs
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutPath)) {
     throw "csc.exe 编译失败 (exit=$LASTEXITCODE)"
 }

@@ -1,4 +1,7 @@
-# DisplayHelper (ok-wuthering-waves Stealth Overlay)
+<div align="center">
+  <img src="patch/assets/app_icon.png" width="96" alt="Display Helper" />
+  <h1>DisplayHelper</h1>
+</div>
 
 一个用于 [ok-oldking/ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves) 的**非侵入式运行时反检测与控制台覆盖层（Clean Overlay）**。
 

@@ -100,6 +100,20 @@ def main() -> int:
           str(config["windows"]["interaction"]))
     check("early() 中立化 about 文案", "ok-ww" not in (config.get("about") or "").lower()
           and "封" not in (config.get("about") or ""))
+    expected_app_icon = os.path.join(ROOT, "patch", "assets", "app_icon.png")
+    expected_fallback_icon = os.path.join(ROOT, "icons", "tasks", "diagnosis.png")
+    expected_icon = expected_app_icon if os.path.isfile(expected_app_icon) else expected_fallback_icon
+    from ok.util.file import get_path_relative_to_exe
+    resolved_icon = get_path_relative_to_exe(config.get("gui_icon")) if config.get("gui_icon") else ""
+    check("early() 设置 gui_icon 且路径有效",
+          config.get("gui_icon") == expected_icon and os.path.isfile(resolved_icon),
+          str(config.get("gui_icon")))
+    links_default = (config.get("links") or {}).get("default") or {}
+    check("early() 仅保留 DisplayHelper GitHub 链接",
+          list((config.get("links") or {}).keys()) == ["default"]
+          and list(links_default.keys()) == ["github"]
+          and links_default.get("github") == "https://github.com/qwe4559999/DisplayHelper",
+          str(config.get("links")))
     check("Night Light 已关", config["windows"]["check_night_light"] is False)
     check("Auto HDR 已关", config["windows"]["check_auto_hdr"] is False)
 

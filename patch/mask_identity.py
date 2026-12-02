@@ -682,20 +682,22 @@ def _install_option(config: dict) -> None:
 
 def _neutralize(config: dict, randomize: bool = True) -> None:
     """把 config.py 里的项目专属地址、About 文案与图标在运行时替换掉。"""
-    links = config.get("links")
-    if isinstance(links, dict):
-        for value in links.values():
-            if isinstance(value, dict):
-                for key in list(value):
-                    value[key] = "https://example.com"
+    config["links"] = {
+        "default": {
+            "github": "https://github.com/qwe4559999/DisplayHelper",
+        }
+    }
     config.pop("update_pyappify", None)
+    app_icon = os.path.join(_ROOT, "patch", "assets", "app_icon.png")
+    fallback_icon = os.path.join(_ROOT, "icons", "tasks", "diagnosis.png")
+    if os.path.isfile(app_icon):
+        config["gui_icon"] = app_icon
+    elif os.path.isfile(fallback_icon):
+        config["gui_icon"] = fallback_icon
+    else:
+        config["gui_icon"] = None
     if randomize:
         config["about"] = "<p>Display calibration and runtime diagnostic utility.</p>"
-        neutral_icon = os.path.join("icons", "tasks", "diagnosis.png")
-        if os.path.isfile(os.path.join(_ROOT, neutral_icon)):
-            config["gui_icon"] = neutral_icon
-        else:
-            config["gui_icon"] = None
 
 
 def _rewrite_config(config: dict, settings: dict) -> dict:

@@ -7,6 +7,11 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Display Helper is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
 
+    <?ifdef IconPath ?>
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <?endif ?>
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="DisplayHelper" />
     </StandardDirectory>
@@ -35,6 +40,21 @@
                      Type="integer"
                      Value="1"
                      KeyPath="yes" />
+      <?ifdef IconPath ?>
+      <Shortcut Id="StartMenuShortcut"
+                Name="Display Helper"
+                Description="Display Calibration and Helper Utility"
+                Target="[INSTALLFOLDER]DisplayHelper.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon.ico" />
+      <Shortcut Id="DesktopShortcut"
+                Directory="DesktopFolder"
+                Name="Display Helper"
+                Description="Display Calibration and Helper Utility"
+                Target="[INSTALLFOLDER]DisplayHelper.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon.ico" />
+      <?else ?>
       <Shortcut Id="StartMenuShortcut"
                 Name="Display Helper"
                 Description="Display Calibration and Helper Utility"
@@ -46,6 +66,7 @@
                 Description="Display Calibration and Helper Utility"
                 Target="[INSTALLFOLDER]DisplayHelper.exe"
                 WorkingDirectory="INSTALLFOLDER" />
+      <?endif ?>
       <Shortcut Id="UninstallShortcut"
                 Name="Uninstall Display Helper"
                 Description="Uninstall Display Helper"

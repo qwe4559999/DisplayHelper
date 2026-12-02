@@ -22,7 +22,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$s.TargetPath = '%PYW%';" ^
   "$s.Arguments = '-OO \"' + (Join-Path $app 'launcher.py') + '\" --start';" ^
   "$s.WorkingDirectory = $app;" ^
-  "$s.IconLocation = ($env:SystemRoot + '\System32\desk.cpl,0');" ^
+  "$customIcon = Join-Path $app 'patch\assets\app_icon.ico';" ^
+  "$s.IconLocation = if (Test-Path $customIcon) { $customIcon } else { ($env:SystemRoot + '\System32\desk.cpl,0') };" ^
   "$s.Save();" ^
   "Write-Host ('shortcut created: ' + $lnk)"
 
