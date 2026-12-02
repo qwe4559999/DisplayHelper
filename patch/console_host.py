@@ -478,8 +478,40 @@ def _rename_strategy_tab(main_window) -> None:
         pass
 
 
+def _consolidate_echo_score_tab(main_window) -> bool:
+    """将 ok_import/echo-score 插件独立注册的「声骸评分」侧边栏页整合进「声骸工坊」第 3 子页，避免双入口重复。"""
+    hub = getattr(main_window, "stealth_builds_page", None)
+    if hub is None or not hasattr(hub, "attach_score_plugin"):
+        return False
+    try:
+        ctrl = getattr(main_window, "_imported_tab_controller", None)
+        custom_tabs = getattr(ctrl, "custom_tabs", None) or {}
+        echo_pages = custom_tabs.get("echo-score") or []
+        target = None
+        for page in echo_pages:
+            if page is not None:
+                target = page
+                break
+        if target is None:
+            for key, page in list((getattr(main_window, "_pages", None) or {}).items()):
+                if getattr(page, "objectName", lambda: "")() == "EchoScorePage":
+                    target = page
+                    break
+        if target is None:
+            return False
+
+        # 如果当前正好停在旧的声骸评分页，先平滑切到统一声骸工坊
+        if getattr(main_window, "stack", None) is not None and main_window.stack.currentWidget() is target:
+            main_window.switch_to(hub)
+        if hasattr(main_window, "remove_page"):
+            main_window.remove_page(target)
+        return bool(hub.attach_score_plugin(target))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def install_in_okww() -> bool:
-    """将运行概览页、声骸搭配页及顶部连接弹窗补丁挂入主窗口。返回是否安装成功。"""
+    """将运行概览页、声骸工坊页及顶部连接弹窗补丁挂入主窗口。返回是否安装成功。"""
     try:
         import ok.ui.qt.MainWindow as mw
         from ok.ui.qt.kit import theme
@@ -497,6 +529,7 @@ def install_in_okww() -> bool:
     def __init__(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
         try:
+            from PySide6.QtCore import QTimer
             from PySide6.QtWidgets import QApplication
 
             from patch.console_page import ConsoleController, ConsolePage
@@ -530,10 +563,21 @@ def install_in_okww() -> bool:
                     from patch.echo_builds_page import EchoBuildsPage
 
                     builds_page = EchoBuildsPage(parent=self)
-                    self.add_page(builds_page, "layers", "声骸搭配", section=sec_game)
+                    self.add_page(builds_page, "layers", "声骸工坊", section=sec_game)
                     self.stealth_builds_page = builds_page
+
+                    # 合并 echo-score 插件页到「声骸工坊 -> 评分插件」，并监听插件热重载
+                    _consolidate_echo_score_tab(self)
+                    try:
+                        from ok.ui.qt.Communicate import communicate
+
+                        communicate.task_list_updated.connect(
+                            lambda: QTimer.singleShot(50, self, lambda: _consolidate_echo_score_tab(self))
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
                 except Exception as exc:  # noqa: BLE001
-                    controller.log(f"[runtime] 声骸搭配页挂载失败：{exc}", "warn")
+                    controller.log(f"[runtime] 声骸工坊页挂载失败：{exc}", "warn")
 
             # 注意：不再在启动时强行调用 start_controller.start()，
             # 自动启动游戏完全遵循用户在「基本设置 -> 启动软件时自动启动游戏」中的选择。

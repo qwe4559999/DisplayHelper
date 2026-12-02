@@ -1,86 +1,64 @@
 <div align="center">
-  <img src="patch/assets/app_icon.png" width="96" alt="Display Helper" />
-  <h1>DisplayHelper</h1>
+  <img src="patch/assets/app_icon.png" width="84" alt="Display Helper" />
+  <h1>Display Helper</h1>
+  <p>面向 <a href="https://github.com/ok-oldking/ok-wuthering-waves">ok-wuthering-waves</a> 的非侵入式运行时覆盖层与原生启动器（DXGI 采集 · 硬件 HID · Qt 控制台 · MSI 安装包）。</p>
+  <p>
+    <a href="https://github.com/qwe4559999/DisplayHelper/releases/latest"><strong>下载最新版（.msi / .zip）</strong></a>
+    ·
+    <a href="NOTICE.md">版权与修改说明</a>
+    ·
+    <a href="LICENSE.txt">AGPL-3.0</a>
+  </p>
 </div>
-
-一个用于 [ok-oldking/ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves) 的**非侵入式运行时反检测与控制台覆盖层（Clean Overlay）**。
-
-本仓库仅托管覆盖层自身的补丁、启动器、工具脚本与文档，**不直接打包上游大体积素材与源码**；首次安装或更新时，通过 `patch/updater.py` 自动从上游同步运行所需文件并执行自检与回滚保护。
-
----
-
-## 核心特性
-
-- **零侵入运行时注入**：通过 `stealth_main.py` 在 `ok.OK` 启动前挂载 `patch/` 模块，不修改上游 `src/`、`config.py`、`main.py`，上游更新不会覆盖补丁。
-- **身份伪装与痕迹清理**：
-  - 随机/中性化窗口标题、日志文件名、Overlay 窗口类与快捷方式名称（默认 `Display Helper`），状态持久化在本地 `configs/identity.json`（不入库）。
-  - 禁用上游遥测、启动更新检查、桌面/开始菜单自动快捷方式与全局互斥体临时文件。
-- **采集与输入层增强**：
-  - 采集链支持 `DXGI` / `WGC` / `WGC_HDR` / `DesktopBitBlt` / `BitBlt_RenderFull` 自动回退与 HDR 适配（`patch/capture_dxcam.py`）。
-  - 输入层支持硬件 `HID`（Arduino Pro Micro）与 `SendInput` 降级，支持点击/延迟拟人化抖动（`patch/input_hid.py`、`patch/humanize.py`）。
-- **独立控制台与内嵌页面**：
-  - `launcher.py` 提供独立的 PySide6 控制台（状态监控、一键启动/停止、自检、审计、上游更新、Stealth 设置）。
-  - `patch/console_page.py` 与 `patch/echo_builds_page.py` 在主程序内提供控制台与声骸配装页。
-- **安全增量更新**：
-  - `patch/updater.py` 默认通过 GitHub 单包归档（`master.zip`）在本地比对 git blob SHA-1，避免触发 GitHub API 60 次/小时限流；更新前自动备份至 `.update_backup/`，更新后自动运行 `patch/selfcheck.py`，失败则整批回滚。
-
----
-
-## 目录结构
-
-```text
-.
-├─ 启动.bat                     # 唯一日常入口（以 -OO 无黑框拉起 launcher.py）
-├─ launcher.py                  # PySide6 独立控制台
-├─ stealth_main.py              # 覆盖层主入口（挂接 patch/* 后启动 ok-ww）
-├─ requirements-stealth.txt     # 覆盖层额外依赖（dxcam 等）
-├─ patch/                       # 运行时补丁模块、selfcheck、audit、updater、Arduino HID 固件
-├─ tools/                       # 安装依赖、更新、自检、审计、桌面快捷方式、便携版打包脚本
-├─ NOTICE.md                    # 上游版权归属与修改说明
-└─ LICENSE.txt                  # GNU AGPL-3.0 许可证
-```
-
-运行时由 `tools\安装依赖.bat` / `patch/updater.py` 自动拉取并受 `.gitignore` 忽略的上游目录：
-`src/`、`assets/`、`i18n/`、`icons/`、`config.py`、`main.py`、`requirements.txt`、`pyproject.toml`。
 
 ---
 
 ## 快速开始
 
-### 1. 终端用户（推荐：直接下载 Release）
-在 GitHub Releases 下载以下任一产物，无需手动配置 Python 环境或双击 `.bat`：
-- **`DisplayHelper-vX.Y.Z-setup.msi`**：免提权每用户安装包（安装至 `%LocalAppData%\DisplayHelper` 并创建桌面/开始菜单快捷方式，支持控制面板干净卸载）。
-- **`DisplayHelper-vX.Y.Z-portable.zip`**：绿色便携压缩包，解压后直接双击 **`DisplayHelper.exe`**（原生 C# WinExe 启动器，无黑框、无 PyInstaller/Nuitka 壳）。
+- **安装包（推荐）**：在 [Releases](https://github.com/qwe4559999/DisplayHelper/releases/latest) 下载 `DisplayHelper-vX.Y.Z-setup.msi`，双击免提权安装至 `%LocalAppData%\DisplayHelper` 并自动创建桌面与开始菜单快捷方式。
+- **绿色便携版**：下载 `DisplayHelper-vX.Y.Z-portable.zip`，解压后直接双击 **`DisplayHelper.exe`** 启动（原生 C# WinExe，无黑框、无 PyInstaller 壳）。
+- **保持同步**：日常在软件内「运行概览 → 更新」或双击 `tools\更新.bat` 即可增量同步上游更新，自动执行自检并在失败时回滚。
 
-### 2. 从源码运行（开发者）
-1. 安装 **Python 3.12 或 3.13**（安装时勾选 `Add python.exe to PATH`）。
-2. 双击运行 `tools\安装依赖.bat`：
-   - 自动创建 `.venv`
-   - 若尚未拉取上游文件，自动执行 `patch\updater.py --init` 拉取上游运行文件
-   - 安装 `requirements.txt` 与 `requirements-stealth.txt`
-3. 如需镜像加速，可在运行前设置环境变量：
-   ```powershell
-   $env:OKWW_GITHUB_PROXY = "https://ghproxy.net/"
-   ```
-4. 运行 `pwsh -File tools\build_exe.ps1` 可编译原生 `DisplayHelper.exe`（或直接双击 `启动.bat`）。
+## 核心特性
 
-### 3. 日常启动与更新
-- **启动**：双击 `DisplayHelper.exe`（或 `启动.bat` / `tools\创建桌面快捷方式.bat` 生成的桌面快捷方式）。
-- **更新上游**：双击 `tools\更新.bat`（或在控制台点击「更新」），仅同步变更代码并自动执行 `patch/selfcheck.py`（64 项自检），不通过自动回滚。
-- **自检 / 审计**：在控制台点击对应按钮，或运行 `tools\自检.bat` / `tools\审计.bat`。
+- **非侵入式覆盖层**：所有补丁均在运行时挂载，不修改上游 `src/` / `config.py` / `main.py`，上游更新不覆盖配置与补丁。
+- **采集与输入增强**：支持 `DXGI` / `WGC` / `DesktopBitBlt` 自动回退与 HDR 适配，支持硬件 HID（Arduino）与 `SendInput` 降级及拟人化抖动。
+- **原生 Qt 控制台与声骸工坊**：内嵌运行状态健康卡、一键自检/审计/更新，以及统一的声骸配装与强化策略面板。
+- **身份与痕迹隔离**：窗口标题、日志文件名、快捷方式与 Overlay 类名统一中性化，个人配置与运行日志默认隔离且不入库。
+- **自动化发布管道**：推送 `v*` 标签自动构建原生 `DisplayHelper.exe`、绿色便携 `.zip` 与 WiX v5 每用户 `.msi` 安装包。
 
-### 4. 本地打包便携版与 MSI
+## 开发与打包
+
+<details>
+<summary>展开查看源码运行与本地打包命令</summary>
+
+### 1. 从源码初始化（Windows 10/11 + Python 3.12/3.13）
 ```powershell
+# 克隆后双击运行，自动创建 .venv、拉取上游运行时文件并安装依赖
+.\tools\安装依赖.bat
+
+# 如需 GitHub 镜像加速，可先设置环境变量
+$env:OKWW_GITHUB_PROXY = "https://ghproxy.net/"
+```
+
+### 2. 常用脚本与本地构建
+```powershell
+# 编译原生 WinExe 启动器（输出至 .\dist\DisplayHelper.exe）
 pwsh -File .\tools\build_exe.ps1
+
+# 打包绿色便携版（输出至 .\dist\DisplayHelper-portable.zip）
 pwsh -File .\tools\打包便携版.ps1
-# 如本机已安装 WiX v4/v5 (dotnet tool install --global wix)：
+
+# 构建 WiX v5 每用户 MSI 安装包（需先 dotnet tool install --global wix）
 pwsh -File .\tools\build_msi.ps1 -Version 1.0.0
 ```
-产物默认输出至 `.\dist\`（已纳入 `.gitignore`，自动剔除 `configs/`、`logs/`、`screenshots/`、`cache/` 等本机隐私/运行数据）。推送 `v*` 标签到 GitHub 时，`.github/workflows/release.yml` 会自动构建并发布 `.zip` 与 `.msi`。
 
----
+- `启动.bat`：开发者备用入口（`-OO` + `PYTHONDONTWRITEBYTECODE=1`）。
+- `tools\自检.bat` / `tools\审计.bat` / `tools\更新.bat` / `tools\创建桌面快捷方式.bat`：命令行维护工具。
 
-## 开源协议与免责声明
+</details>
 
-- 本项目遵循与上游一致的 **GNU Affero General Public License v3.0 (AGPL-3.0)**，详见 [LICENSE.txt](LICENSE.txt) 与 [NOTICE.md](NOTICE.md)。
-- 本软件仅供个人学习与技术研究使用，严禁用于任何商业或盈利目的。使用第三方自动化工具可能违反游戏运营方条款并存在账号风险，使用者需自行承担全部责任。
+## 协议与致谢
+
+- 本项目基于 [ok-oldking/ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves) 衍生构建，遵循 **GNU AGPL-3.0** 协议，详见 [LICENSE.txt](LICENSE.txt) 与 [NOTICE.md](NOTICE.md)。
+- 本项目仅供个人学习与技术研究，严禁用于商业用途；使用第三方自动化工具的风险由使用者自行承担。

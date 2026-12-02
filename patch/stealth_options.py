@@ -358,7 +358,7 @@ def make_option():
     return ConfigOption(
         _OPTION_NAME,
         dict(DEFAULTS),
-        description="输入通道、画面采集与强化策略配置（Click Mode 与声骸阈值实时生效；其余项重启后生效）",
+        description="输入通道、画面采集与身份显示配置（Click Mode 实时生效；其余项重启后生效；声骸强化参数已整合至「声骸工坊」）",
         config_description=DESCRIPTIONS,
         config_type={
             # ---- 输入与行为 ----
@@ -403,12 +403,12 @@ def make_option():
             "Randomize Identity": {"group": _GROUP_IDENTITY},
             "Rename Overlay Class": {"group": _GROUP_IDENTITY},
             "Hide Overlay Watermark": {"group": _GROUP_IDENTITY},
-            # ---- 声骸强化策略 ----
-            "Echo Dry Run": {"group": _GROUP_ECHO},
-            "Echo Keep Score": {"min": 0.0, "max": 50.0, "step": 0.5, "group": _GROUP_ECHO},
-            "Echo Settle Ms": {"min": 0, "max": 3000, "step": 50, "group": _GROUP_ECHO},
-            "Echo Protect ER": {"group": _GROUP_ECHO},
-            "Echo Expect Ratio": {"min": 0.50, "max": 1.00, "step": 0.02, "group": _GROUP_ECHO},
+            # ---- 声骸强化策略（已统一移至「声骸工坊 -> 强化策略」，此处隐藏避免重复设置）----
+            "Echo Dry Run": {"group": _GROUP_ECHO, "hidden": True},
+            "Echo Keep Score": {"min": 0.0, "max": 50.0, "step": 0.5, "group": _GROUP_ECHO, "hidden": True},
+            "Echo Settle Ms": {"min": 0, "max": 3000, "step": 50, "group": _GROUP_ECHO, "hidden": True},
+            "Echo Protect ER": {"group": _GROUP_ECHO, "hidden": True},
+            "Echo Expect Ratio": {"min": 0.50, "max": 1.00, "step": 0.02, "group": _GROUP_ECHO, "hidden": True},
         },
         show_at_tab=True,
     )
