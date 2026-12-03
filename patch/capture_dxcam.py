@@ -554,15 +554,18 @@ def _apply(update) -> None:
         def set_capture(self, capture):
             result = orig_set_capture(self, capture)
             preferred = self.get_preferred_device()
-            if preferred is None or preferred.get("device") == "windows":
-                _capture_status["configured"] = str(capture)
-                if capture != "DXGI":
+            cap_name = str(capture)
+            if (preferred is None or preferred.get("device") == "windows") and cap_name in (
+                "DXGI", "DesktopBitBlt", "WGC", "WGC_HDR", "BitBlt_RenderFull"
+            ):
+                _capture_status["configured"] = cap_name
+                if cap_name != "DXGI":
                     _capture_status["hdr_fallback"] = False
                     _capture_status["reason"] = ""
                 try:
                     from patch import stealth_options
 
-                    stealth_options.save({"Capture Method": str(capture)})
+                    stealth_options.save({"Capture Method": cap_name})
                 except Exception:  # noqa: BLE001
                     pass
             return result

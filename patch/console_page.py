@@ -19,7 +19,7 @@ import threading
 import time
 
 import shiboken6
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ok.ui.qt.kit import Button, Card, Label, Pill, ProgressRing, StatusDot, confirm, show_toast, theme
+from ok.ui.qt.kit import Button, Card, Label, Pill, ProgressRing, StatusDot, Switch, confirm, show_toast, theme
 
 PATCH_VERSION = "2.0"
 CREATE_NO_WINDOW = 0x08000000
@@ -213,10 +213,14 @@ class ConsoleController(QObject):
             self._emit_safe(self.runtime_state_changed, "已就绪", "neutral")
 
     def open_native_log_page(self) -> None:
-        """跳转到主窗口自带的完整日志页。"""
+        """跳转到主窗口自带的完整日志页并立即刷新日志尾部。"""
         mw = self.main_window
         if mw is not None and hasattr(mw, "log_page") and hasattr(mw, "switch_to"):
             mw.switch_to(mw.log_page)
+            try:
+                mw.log_page.poll()
+            except Exception:  # noqa: BLE001
+                pass
 
     def open_strategy_page(self) -> None:
         """跳转到「运行策略」配置页（嵌入与独立模式均支持）。"""
@@ -830,6 +834,7 @@ class ConsolePage(QWidget):
 
         body.addLayout(self._build_header())
         body.addWidget(self._build_health_section())
+        body.addWidget(self._build_reshade_policy_bar())
         body.addWidget(self._build_tools_section())
         body.addWidget(self._build_output_drawer(), 1)
         body.addLayout(self._build_footer())
@@ -848,6 +853,7 @@ class ConsolePage(QWidget):
         theme.changed.connect(self._restyle)
 
         self._restyle()
+        self.sync_reshade_switches()
         controller.sync_runtime_state()
         controller.refresh_status()
 
@@ -913,6 +919,65 @@ class ConsolePage(QWidget):
             grid.setColumnStretch(col, 1)
         lay.addLayout(grid)
         return box
+
+    def _build_reshade_policy_bar(self) -> Card:
+        """直达 ReShade 自动关闭 / 退出恢复开关条，与「运行策略」实时双向同步。"""
+        card = Card(self, look="inset")
+        lay = QHBoxLayout(card)
+        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setSpacing(14)
+
+        lay.addWidget(Label("ReShade 自动管理", "strong", card))
+        lay.addWidget(Label("自动识别游戏目录中的 ReShade 代理 DLL，防止画质滤镜影响识别", "caption", card))
+        lay.addStretch(1)
+
+        lay.addWidget(Label("启动前自动关闭", "caption", card))
+        self.sw_reshade_disable = Switch(parent=card)
+        self.sw_reshade_disable.setToolTip("启动主程序前自动临时改名 ReShade 代理 DLL（需先退出游戏）")
+        self.sw_reshade_disable.toggled.connect(
+            lambda checked: self._on_reshade_policy_toggled("Disable ReShade", bool(checked))
+        )
+        lay.addWidget(self.sw_reshade_disable)
+
+        lay.addSpacing(8)
+        lay.addWidget(Label("退出时自动恢复", "caption", card))
+        self.sw_reshade_restore = Switch(parent=card)
+        self.sw_reshade_restore.setToolTip("退出主程序时自动恢复由本程序关闭的 ReShade 代理 DLL")
+        self.sw_reshade_restore.toggled.connect(
+            lambda checked: self._on_reshade_policy_toggled("Restore ReShade On Exit", bool(checked))
+        )
+        lay.addWidget(self.sw_reshade_restore)
+        return card
+
+    def sync_reshade_switches(self) -> None:
+        try:
+            from patch import stealth_options
+
+            cfg = stealth_options.load()
+            with QSignalBlocker(self.sw_reshade_disable):
+                self.sw_reshade_disable.setChecked(bool(cfg.get("Disable ReShade", True)))
+            with QSignalBlocker(self.sw_reshade_restore):
+                self.sw_reshade_restore.setChecked(bool(cfg.get("Restore ReShade On Exit", True)))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_reshade_policy_toggled(self, key: str, checked: bool) -> None:
+        try:
+            from patch import stealth_options
+
+            stealth_options.save({key: checked})
+            label = "启动前自动关闭 ReShade" if key == "Disable ReShade" else "退出时自动恢复 ReShade"
+            self._show_toast("ReShade 自动管理", f"{label}：{'已开启' if checked else '已关闭'}", "success")
+            # 同步更新「运行策略」页里已构造的开关（如有）
+            mw = self.controller.main_window
+            strat = getattr(mw, "stealth_strategy_tab", None)
+            if strat is not None:
+                page = strat.page() if hasattr(strat, "is_built") and strat.is_built() else (strat if hasattr(strat, "config_widget_by_key") else None)
+                editor = getattr(page, "config_widget_by_key", {}).get(key) if page is not None else None
+                if editor is not None and hasattr(editor, "update_value"):
+                    editor.update_value()
+        except Exception as exc:  # noqa: BLE001
+            self._show_toast("保存失败", str(exc), "danger")
 
     def _build_tools_section(self) -> Card:
         card = Card(self)

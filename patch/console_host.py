@@ -22,7 +22,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-__all__ = ["get_ui_identity", "install_in_okww", "patch_connection_ui", "standalone_main"]
+__all__ = ["get_ui_identity", "install_in_okww", "patch_connection_ui", "patch_log_page", "standalone_main"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IDENTITY_PATH = os.path.join(ROOT, "configs", "identity.json")
@@ -192,6 +192,62 @@ def _capture_option_meta(name: str, cap_info: dict) -> tuple[str, str, str | Non
     return name, "", None
 
 
+def _resolve_active_log_file() -> Path:
+    """解析当前真实生效的运行日志路径，避免原生 LogPage 盯着不存在的 logs/ok-script.log。"""
+    try:
+        from ok import og
+
+        cfg = getattr(og, "config", None) or {}
+        rel = cfg.get("log_file")
+        if rel:
+            p = Path(rel)
+            return p if p.is_absolute() else (Path(ROOT) / p)
+    except Exception:  # noqa: BLE001
+        pass
+
+    ident = get_ui_identity()
+    tag = str(ident.get("tag") or "").strip()
+    if tag and tag != "helper":
+        candidate = Path(ROOT) / "logs" / f"{tag}.log"
+        if candidate.exists() or not (Path(ROOT) / "logs" / "ok-script.log").exists():
+            return candidate
+    return Path.cwd() / "logs" / "ok-script.log"
+
+
+def patch_log_page() -> bool:
+    """运行时修正 ok-script LogPage：自动跟踪伪装日志文件（logs/{tag}.log），适配 3.0.5b8 与 3.0.15b2。"""
+    try:
+        from ok.ui.qt.shell import log_page as lp_mod
+    except Exception:  # noqa: BLE001
+        return False
+
+    cls = lp_mod.LogPage
+    if getattr(cls, "_stealth_patched", False):
+        return True
+
+    orig_init = cls.__init__
+    orig_poll = cls.poll
+
+    def _patched_init(self, log_file=None, parent=None):
+        resolved = log_file if log_file is not None else _resolve_active_log_file()
+        orig_init(self, log_file=resolved, parent=parent)
+
+    def _patched_poll(self):
+        if not self._paused and not self.log_file.exists():
+            resolved = _resolve_active_log_file()
+            if resolved != self.log_file and resolved.exists():
+                self.log_file = resolved
+            elif not self.log_file.exists():
+                self.status_label.setText(f"等待日志文件生成：{self.log_file.name}")
+                return
+        return orig_poll(self)
+
+    cls.__init__ = _patched_init
+    cls.poll = _patched_poll
+    cls._stealth_patched = True
+    return True
+
+
 def _patch_diagnostics_export() -> None:
     """修正导出日志：使用中性压缩包名并过滤残留的旧版特征日志文件。"""
     try:
@@ -252,7 +308,14 @@ def patch_connection_ui() -> bool:
             methods = device_manager.windows_capture_config.get("capture_method", [])
             if not methods:
                 return orig_capture_options(device_manager, device)
-            names = [connection._method_name(m) for m in methods]
+            if hasattr(device_manager, "available_capture_methods"):
+                try:
+                    avail = device_manager.available_capture_methods(device)
+                    names = [connection._method_name(m) for m in avail] if avail else [connection._method_name(m) for m in methods]
+                except Exception:  # noqa: BLE001
+                    names = [connection._method_name(m) for m in methods]
+            else:
+                names = [connection._method_name(m) for m in methods]
             cap_info = _capture_status_info()
             options = [_capture_option_meta(name, cap_info) for name in names]
             current = device_manager.get_preferred_capture()
@@ -406,11 +469,14 @@ def _rename_strategy_tab(main_window) -> None:
             def _wrapped_factory():
                 built = orig_factory()
                 try:
-                    if hasattr(built, "section") and hasattr(built.section, "title_label"):
-                        built.section.title_label.setText(DISPLAY_NAME)
+                    from patch.stealth_options import DISPLAY_LABELS, apply_chinese_labels
+
+                    apply_chinese_labels(built)
                     notified = {"restart": False}
                     live_keys = {
                         "Click Mode",
+                        "Disable ReShade",
+                        "Restore ReShade On Exit",
                         "Echo Dry Run",
                         "Echo Keep Score",
                         "Echo Settle Ms",
@@ -434,14 +500,18 @@ def _rename_strategy_tab(main_window) -> None:
                                 ctrl = getattr(main_window, "stealth_console_controller", None)
                                 if ctrl is not None:
                                     ctrl.refresh_status()
+                                cpage = getattr(main_window, "stealth_console_page", None)
+                                if cpage is not None and hasattr(cpage, "sync_reshade_switches"):
+                                    cpage.sync_reshade_switches()
                             except Exception:  # noqa: BLE001
                                 pass
 
                             if cfg_key in live_keys:
                                 try:
+                                    label_txt = DISPLAY_LABELS.get(cfg_key, cfg_key)
                                     show_toast(
                                         main_window,
-                                        f"「{cfg_key}」已保存并实时生效。",
+                                        f"「{label_txt}」已保存并立即生效。",
                                         title=DISPLAY_NAME,
                                         tone="success",
                                         duration=2600,
@@ -518,6 +588,7 @@ def install_in_okww() -> bool:
     except Exception:  # noqa: BLE001
         return False
 
+    patch_log_page()
     patch_connection_ui()
 
     window_cls = mw.MainWindow
@@ -535,6 +606,13 @@ def install_in_okww() -> bool:
             from patch.console_page import ConsoleController, ConsolePage
 
             _rename_strategy_tab(self)
+            try:
+                if hasattr(self, "log_page") and self.log_page is not None:
+                    resolved_log = _resolve_active_log_file()
+                    if self.log_page.log_file != resolved_log:
+                        self.log_page.log_file = resolved_log
+            except Exception:  # noqa: BLE001
+                pass
 
             controller = ConsoleController(
                 embedded=True,

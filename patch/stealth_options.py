@@ -16,7 +16,9 @@ import threading
 __all__ = [
     "DEFAULTS",
     "DESCRIPTIONS",
+    "DISPLAY_LABELS",
     "DISPLAY_NAME",
+    "apply_chinese_labels",
     "make_option",
     "make_standalone_settings_widget",
     "load",
@@ -24,6 +26,25 @@ __all__ = [
 ]
 
 DISPLAY_NAME = "运行策略"
+DISPLAY_LABELS = {
+    "HID Input": "启用 USB HID 硬件输入",
+    "HID Port": "HID 串口号",
+    "Require HID Device": "强制要求 HID 设备",
+    "Test HID Device": "HID 设备探测",
+    "Click Mode": "点击投递模式",
+    "Emergency Stop Hotkey": "全局紧急停止热键",
+    "Humanize": "启用拟人行为抖动",
+    "Session Minutes": "单次连续运行上限（分钟）",
+    "Click Jitter Px": "点击坐标偏移半径（像素）",
+    "Capture Method": "画面采集方式",
+    "Disable ReShade": "启动前自动关闭 ReShade",
+    "Restore ReShade On Exit": "退出时自动恢复 ReShade",
+    "Pin Game Window": "任务启动时置顶游戏窗口",
+    "Minimize On Start": "置顶失败时自动最小化主窗口",
+    "Randomize Identity": "启用持久化中性窗口身份",
+    "Rename Overlay Class": "使用中性覆盖层窗口类名",
+    "Hide Overlay Watermark": "隐藏画面底部插件水印",
+}
 _OPTION_NAME = "Stealth"
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CONFIG_REL_PATH = os.path.join(_ROOT, "configs", f"{_OPTION_NAME}.json")
@@ -414,6 +435,20 @@ def make_option():
     )
 
 
+def apply_chinese_labels(tab) -> None:
+    """将运行策略页中各设置项的英文内部键名替换为清晰的中文展示标题（不影响 JSON 键名）。"""
+    try:
+        if hasattr(tab, "section") and hasattr(tab.section, "title_label"):
+            tab.section.title_label.setText(DISPLAY_NAME)
+        widgets = getattr(tab, "config_widget_by_key", None) or {}
+        for key, widget in widgets.items():
+            zh = DISPLAY_LABELS.get(key)
+            if zh and hasattr(widget, "title_label"):
+                widget.title_label.setText(zh)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def make_standalone_settings_widget(parent=None):
     """独立模式下复用原生 GlobalConfigTab/ConfigSection，保证与主窗口设置页 100% 一致。"""
     from ok.util.config import Config
@@ -423,10 +458,7 @@ def make_standalone_settings_widget(parent=None):
     option = make_option()
     cfg = Config(_OPTION_NAME, dict(DEFAULTS), folder=os.path.join(_ROOT, "configs"))
     tab = GlobalConfigTab(cfg, option, parent=parent)
-    try:
-        tab.section.title_label.setText(DISPLAY_NAME)
-    except Exception:  # noqa: BLE001
-        pass
+    apply_chinese_labels(tab)
 
     notified = {"shown": False}
 

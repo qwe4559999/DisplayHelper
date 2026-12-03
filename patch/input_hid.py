@@ -869,7 +869,12 @@ def install(config: dict, settings: dict = None, port: Optional[str] = None, bau
             finally:
                 _post_tls.allow = False
 
-    def swipe(self, x1, y1, x2, y2, duration=3, settle_time=0):
+    def swipe(self, x1, y1, x2, y2, duration=500, settle_time=0):
+        # BaseTask.swipe() 传入毫秒 (int(seconds * 1000))，兼容 <=10 的秒级直传
+        raw_dur = float(duration)
+        dur_sec = raw_dur / 1000.0 if raw_dur > 10.0 else raw_dur
+        dur_sec = max(0.02, min(dur_sec, 10.0))
+
         sx1, sy1 = _screen_xy(self, x1, y1)
         sx2, sy2 = _screen_xy(self, x2, y2)
         _cursor(sx1, sy1)
@@ -883,8 +888,8 @@ def install(config: dict, settings: dict = None, port: Optional[str] = None, bau
                 pressed = True
             _track_button("left", pressed)
 
-            steps = max(8, int(duration * 40))
-            step_sleep = max(0.005, float(duration) / steps)
+            steps = max(8, min(120, int(dur_sec * 40)))
+            step_sleep = max(0.005, dur_sec / steps)
             for i in range(1, steps + 1):
                 t = i / steps
                 _cursor(int(sx1 + (sx2 - sx1) * t), int(sy1 + (sy2 - sy1) * t))

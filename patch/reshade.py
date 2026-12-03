@@ -89,6 +89,11 @@ def _discover_from_config() -> str | None:
         launcher_exe = calculate_pc_exe_path(None)
         if launcher_exe:
             base = os.path.dirname(launcher_exe)
+            if (
+                os.path.basename(launcher_exe).lower() == "client-win64-shipping.exe"
+                or os.path.isfile(os.path.join(base, "Client-Win64-Shipping.exe"))
+            ):
+                return base
             for rel in (
                 os.path.join("Client", "Binaries", "Win64"),
                 os.path.join("Wuthering Waves Game", "Client", "Binaries", "Win64"),

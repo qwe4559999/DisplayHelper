@@ -363,12 +363,17 @@ def main() -> int:
     check("_ALLOW_POST 仅在显式开启时透传", blocked_ok and len(post_calls) == 1,
           f"blocked={blocked_ok} calls={len(post_calls)}")
 
-    # swipe() 在 SendInput 模式下必须按下并抬起左键
+    # swipe() 在 SendInput 模式下必须按下并抬起左键，且兼容毫秒(BaseTask.swipe)与秒级参数
     fake_direct.calls.clear()
     cls.swipe(fake, 10, 10, 50, 50, duration=0.05)
-    check("swipe() SendInput 按住并释放左键",
-          ("mdown", "left") in fake_direct.calls and ("mup", "left") in fake_direct.calls,
-          str(fake_direct.calls))
+    t_ms0 = time.monotonic()
+    cls.swipe(fake, 10, 10, 50, 50, duration=150)
+    ms_elapsed = time.monotonic() - t_ms0
+    check("swipe() SendInput 按住并释放左键且兼容毫秒",
+          ("mdown", "left") in fake_direct.calls
+          and ("mup", "left") in fake_direct.calls
+          and ms_elapsed < 1.0,
+          f"elapsed={ms_elapsed:.3f}s calls={len(fake_direct.calls)}")
 
     # HidDevice.probe_status / test_connection 绝不关闭已缓存的 _discovered
     class _FakeHid:
@@ -624,11 +629,28 @@ def main() -> int:
             types.SimpleNamespace(
                 config=fake_dm.config,
                 get_preferred_device=fake_dm.get_preferred_device,
+                child_session_config=None,
+                in_child_session=False,
                 start=lambda: None,
             ),
             "WGC",
         )
         check("DeviceManager.set_capture() 同步写回 Stealth.json",
+              saved_cap.get("Capture Method") == "WGC",
+              str(saved_cap))
+        dm_cls.set_capture(
+            types.SimpleNamespace(
+                config=fake_dm.config,
+                get_preferred_device=fake_dm.get_preferred_device,
+                child_session_config={"resolution": (1920, 1080)},
+                in_child_session=False,
+                available_interaction_methods=lambda _d: ["PostMessage"],
+                set_interaction=lambda _i: None,
+                start=lambda: None,
+            ),
+            "child_session",
+        )
+        check("DeviceManager.set_capture() 不把 child_session 写入 Capture Method",
               saved_cap.get("Capture Method") == "WGC",
               str(saved_cap))
     finally:
