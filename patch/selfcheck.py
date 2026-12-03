@@ -131,13 +131,16 @@ def main() -> int:
     try:
         import sys as _sys
         plugin_dir = os.path.join(ROOT, "ok_import", "echo-score")
-        if plugin_dir not in _sys.path:
-            _sys.path.insert(0, plugin_dir)
-        import overlay_status
+        if not os.path.isfile(os.path.join(plugin_dir, "overlay_status.py")):
+            check("echo-score 底部水印已屏蔽", True, "未安装 echo-score（无需屏蔽）")
+        else:
+            if plugin_dir not in _sys.path:
+                _sys.path.insert(0, plugin_dir)
+            import overlay_status
 
-        check("echo-score 底部水印已屏蔽",
-              overlay_status.paint_okww_status(None, None) is None
-              and getattr(overlay_status.paint_okww_status, "__name__", "") == "<lambda>")
+            check("echo-score 底部水印已屏蔽",
+                  overlay_status.paint_okww_status(None, None) is None
+                  and getattr(overlay_status.paint_okww_status, "__name__", "") == "<lambda>")
     except Exception as exc:  # noqa: BLE001
         check("echo-score 底部水印已屏蔽", False, repr(exc))
 
