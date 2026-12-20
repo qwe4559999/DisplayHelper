@@ -20,6 +20,8 @@ capture_dxcam.py — DXGI 桌面复制采集 + 捕获链容错
 """
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import threading
 import time
 
@@ -45,6 +47,164 @@ def _logger():
     from ok.util.logger import Logger
 
     return Logger.get_logger("capture_dxcam")
+
+
+def _ctypes_windows_hdr_enabled(hwnd: int = 0) -> tuple[bool, str]:
+    """独立 ctypes 回退：通过 QueryDisplayConfig 查询显示器高级色彩/HDR 状态。"""
+    import sys
+
+    if sys.platform != "win32":
+        return False, "not Windows"
+
+    class _LUID(ctypes.Structure):
+        _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+    class _RATIONAL(ctypes.Structure):
+        _fields_ = [("Numerator", ctypes.c_uint32), ("Denominator", ctypes.c_uint32)]
+
+    class _2DREGION(ctypes.Structure):
+        _fields_ = [("cx", ctypes.c_uint32), ("cy", ctypes.c_uint32)]
+
+    class _SIGNAL(ctypes.Structure):
+        _fields_ = [
+            ("pixelRate", ctypes.c_uint64),
+            ("hSyncFreq", _RATIONAL),
+            ("vSyncFreq", _RATIONAL),
+            ("activeSize", _2DREGION),
+            ("totalSize", _2DREGION),
+            ("videoStandard", ctypes.c_uint32),
+            ("scanLineOrdering", ctypes.c_uint32),
+        ]
+
+    class _SOURCE_MODE(ctypes.Structure):
+        _fields_ = [
+            ("width", ctypes.c_uint32),
+            ("height", ctypes.c_uint32),
+            ("pixelFormat", ctypes.c_uint32),
+            ("x", wintypes.LONG),
+            ("y", wintypes.LONG),
+        ]
+
+    class _MODE_UNION(ctypes.Union):
+        _fields_ = [("targetMode", _SIGNAL), ("sourceMode", _SOURCE_MODE)]
+
+    class _MODE_INFO(ctypes.Structure):
+        _fields_ = [("infoType", ctypes.c_uint32), ("id", ctypes.c_uint32), ("adapterId", _LUID), ("u", _MODE_UNION)]
+
+    class _PATH_SOURCE(ctypes.Structure):
+        _fields_ = [
+            ("adapterId", _LUID),
+            ("id", ctypes.c_uint32),
+            ("modeInfoIdx", ctypes.c_uint32),
+            ("statusFlags", ctypes.c_uint32),
+        ]
+
+    class _PATH_TARGET(ctypes.Structure):
+        _fields_ = [
+            ("adapterId", _LUID),
+            ("id", ctypes.c_uint32),
+            ("modeInfoIdx", ctypes.c_uint32),
+            ("outputTechnology", ctypes.c_uint32),
+            ("rotation", ctypes.c_uint32),
+            ("scaling", ctypes.c_uint32),
+            ("refreshRate", _RATIONAL),
+            ("scanLineOrdering", ctypes.c_uint32),
+            ("targetAvailable", wintypes.BOOL),
+            ("statusFlags", ctypes.c_uint32),
+        ]
+
+    class _PATH_INFO(ctypes.Structure):
+        _fields_ = [("sourceInfo", _PATH_SOURCE), ("targetInfo", _PATH_TARGET), ("flags", ctypes.c_uint32)]
+
+    class _DEV_HDR(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_uint32),
+            ("size", ctypes.c_uint32),
+            ("adapterId", _LUID),
+            ("id", ctypes.c_uint32),
+        ]
+
+    class _SRC_NAME(ctypes.Structure):
+        _fields_ = [("header", _DEV_HDR), ("viewGdiDeviceName", ctypes.c_wchar * 32)]
+
+    class _ADV_COLOR(ctypes.Structure):
+        _fields_ = [
+            ("header", _DEV_HDR),
+            ("value", ctypes.c_uint32),
+            ("colorEncoding", ctypes.c_uint32),
+            ("bitsPerColorChannel", ctypes.c_uint32),
+        ]
+
+    class _MONINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+            ("szDevice", ctypes.c_wchar * 32),
+        ]
+
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        target_dev = ""
+        if hwnd:
+            mon = user32.MonitorFromWindow(wintypes.HWND(hwnd), 2)
+            if mon:
+                mi = _MONINFO()
+                mi.cbSize = ctypes.sizeof(_MONINFO)
+                if user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                    target_dev = (mi.szDevice or "").lower()
+
+        p_cnt = ctypes.c_uint32(0)
+        m_cnt = ctypes.c_uint32(0)
+        if user32.GetDisplayConfigBufferSizes(2, ctypes.byref(p_cnt), ctypes.byref(m_cnt)) != 0:
+            return False, "GetDisplayConfigBufferSizes failed"
+        paths = (_PATH_INFO * p_cnt.value)()
+        modes = (_MODE_INFO * m_cnt.value)()
+        if user32.QueryDisplayConfig(2, ctypes.byref(p_cnt), paths, ctypes.byref(m_cnt), modes, None) != 0:
+            return False, "QueryDisplayConfig failed"
+
+        enabled_details = []
+        for idx in range(p_cnt.value):
+            p = paths[idx]
+            sname = ""
+            sn = _SRC_NAME()
+            sn.header.type = 1
+            sn.header.size = ctypes.sizeof(_SRC_NAME)
+            sn.header.adapterId = p.sourceInfo.adapterId
+            sn.header.id = p.sourceInfo.id
+            if user32.DisplayConfigGetDeviceInfo(ctypes.byref(sn)) == 0:
+                sname = sn.viewGdiDeviceName or ""
+            if target_dev and sname.lower() != target_dev:
+                continue
+
+            ac = _ADV_COLOR()
+            ac.header.type = 9
+            ac.header.size = ctypes.sizeof(_ADV_COLOR)
+            ac.header.adapterId = p.targetInfo.adapterId
+            ac.header.id = p.targetInfo.id
+            if user32.DisplayConfigGetDeviceInfo(ctypes.byref(ac)) == 0 and (ac.value & 0x2):
+                enabled_details.append(f"{sname or p.targetInfo.id}: enabled=True, bits={ac.bitsPerColorChannel}")
+
+        if enabled_details:
+            return True, "; ".join(enabled_details)
+        return False, "HDR disabled"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"ctypes hdr check failed: {exc}"
+
+
+def _windows_hdr_enabled(hwnd: int = 0) -> tuple[bool, str]:
+    """查询 Windows DisplayConfig 是否开启 HDR，不受桌面静态/黑屏/无帧影响。"""
+    try:
+        from ok.util import gpu_driver_settings as gds
+
+        fn = getattr(gds, "_windows_hdr_enabled_state", None)
+        if callable(fn):
+            enabled, detail = fn(hwnd or None)
+            return bool(enabled), str(detail or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return _ctypes_windows_hdr_enabled(hwnd)
 
 
 # dxcam 0.3.0 里同一个 output 的 DuplicatorManager 是共享的：
@@ -86,6 +246,10 @@ class DxcamCaptureMethod(BaseWindowsCaptureMethod):
         self._cameras = {}
         self._gdi = None
         self._fallback_warned = 0.0
+        self._hdr_warned = 0.0
+        self._hdr_checked_ts = 0.0
+        self._hdr_checked_hwnd = -1
+        self._hdr_active = False
         # 多个消费者（主循环 + echo-score 插件的评分循环）会同时调 get_frame()。
         # DXCamera 不是并发安全的，两边抢同一帧会让主循环拿到 None / 旧帧，
         # 表现为"选敌失败""一直点同一个按钮"。加锁 + 12ms 帧缓存：
@@ -167,25 +331,24 @@ class DxcamCaptureMethod(BaseWindowsCaptureMethod):
         return 0
 
     # ---- 对外 ----
-    def do_get_frame(self):
-        now = time.time()
-        with self._frame_lock:
-            if self._cached_frame is not None and now - self._cached_ts < self._cache_ttl:
-                return self._cached_frame.copy()
-            frame = self._do_get_frame_once()
-            if frame is not None:
-                self._cached_frame, self._cached_ts = frame.copy(), time.time()
-                return frame
-            return None
+    def _hdr_guard_enabled(self, hwnd: int) -> bool:
+        now = time.monotonic()
+        if self._hdr_checked_hwnd != hwnd or (now - self._hdr_checked_ts) >= 5.0:
+            hdr_on, detail = _windows_hdr_enabled(hwnd)
+            self._hdr_checked_hwnd = hwnd
+            self._hdr_checked_ts = now
+            self._hdr_active = bool(hdr_on)
+            if hdr_on and (now - self._hdr_warned) > 30.0:
+                self._hdr_warned = now
+                try:
+                    _logger().warning(
+                        f"运行时检测到 Windows HDR 已开启（{detail}），DXGI 自动改用 GDI 抓屏"
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+        return self._hdr_active
 
-    def _do_get_frame_once(self):
-        win = self.hwnd_window
-        if win is None or not win.hwnd:
-            return None
-        region = self._region()
-        if region is None:
-            return None
-
+    def _grab_raw_once(self, region):
         output_idx = self._pick_output(region)
         cam = self._camera(output_idx)
 
@@ -227,6 +390,36 @@ class DxcamCaptureMethod(BaseWindowsCaptureMethod):
                 cropped = full[top:bottom, left:right]
                 if cropped is not None and getattr(cropped, "size", 0):
                     return cropped
+        return None
+
+    def do_get_frame(self):
+        now = time.time()
+        with self._frame_lock:
+            if self._cached_frame is not None and now - self._cached_ts < self._cache_ttl:
+                return self._cached_frame.copy()
+            frame = self._do_get_frame_once()
+            if frame is not None:
+                self._cached_frame, self._cached_ts = frame.copy(), time.time()
+                return frame
+            return None
+
+    def _do_get_frame_once(self):
+        win = self.hwnd_window
+        if win is None or not win.hwnd:
+            return None
+        region = self._region()
+        if region is None:
+            return None
+
+        if self._hdr_guard_enabled(int(getattr(win, "hwnd", 0) or 0)):
+            try:
+                return self._gdi_method().do_get_frame()
+            except Exception:  # noqa: BLE001
+                return None
+
+        raw = self._grab_raw_once(region)
+        if raw is not None:
+            return raw
 
         # 退路二：GDI 抓屏（静态界面或 DXGI 暂未出新帧时直接用 GDI 补位）
         if self._last_grab_exc is not None:
@@ -328,43 +521,65 @@ _color_cache = {"key": None, "ok": True, "ts": 0.0}
 
 
 def window_color_ok(method, hwnd_window, threshold: float = 12.0, ttl: float = 30.0) -> bool:
-    """拿一帧 DXGI 和同区域的 GDI 截图对比。窗口里没内容（全黑）时判为通过。"""
+    """拿一帧原始 DXGI（绝不用 GDI 兜底帧）和同区域 GDI 对比，并优先校验 OS HDR 状态。"""
     import time
 
     if hwnd_window is None or not getattr(hwnd_window, "hwnd", 0):
         return True
 
-    key = (hwnd_window.hwnd, int(getattr(hwnd_window, "width", 0)), int(getattr(hwnd_window, "height", 0)))
+    hwnd_val = int(getattr(hwnd_window, "hwnd", 0) or 0)
+    hdr_on, hdr_detail = _windows_hdr_enabled(hwnd_val)
+    if hdr_on:
+        _logger().warning(f"检测到 Windows HDR 已开启（{hdr_detail}），跳过 DXGI")
+        _color_cache.update(
+            key=(hwnd_val, int(getattr(hwnd_window, "width", 0)), int(getattr(hwnd_window, "height", 0))),
+            ok=False,
+            ts=time.time(),
+        )
+        return False
+
+    key = (hwnd_val, int(getattr(hwnd_window, "width", 0)), int(getattr(hwnd_window, "height", 0)))
     now = time.time()
     if _color_cache["key"] == key and now - _color_cache["ts"] < ttl:
         return _color_cache["ok"]
 
-    ok = True
     try:
         import numpy as np
         from PIL import ImageGrab
 
-        frame = method.do_get_frame()
-        if frame is not None:
-            left, top = int(hwnd_window.x), int(hwnd_window.y)
-            width, height = int(hwnd_window.width), int(hwnd_window.height)
-            ref = np.array(ImageGrab.grab(bbox=(left, top, left + width, top + height),
-                                          all_screens=True))[:, :, ::-1].astype(np.int16)
-            got = frame[:, :, :3].astype(np.int16)
-            h = min(got.shape[0], ref.shape[0])
-            w = min(got.shape[1], ref.shape[1])
-            if h > 20 and w > 20:
-                diff = float(np.abs(got[:h:4, :w:4] - ref[:h:4, :w:4]).mean())
-                ok = diff <= threshold
-                if not ok:
-                    _logger().warning(
-                        f"DXGI 帧与 GDI 相差 {diff:.1f}（HDR/色彩管理），跳过 DXGI")
+        region = method._region() if hasattr(method, "_region") else None
+        if hasattr(method, "_grab_raw_once") and region is not None:
+            frame = method._grab_raw_once(region)
+        else:
+            frame = method.do_get_frame()
+
+        # 原始 DXGI 未吐出帧时不要把 None 或 GDI 兜底帧误缓存为 ok=True
+        if frame is None:
+            return True
+
+        if region is not None:
+            left, top, right, bottom = region
+        else:
+            left = int(getattr(hwnd_window, "x", 0))
+            top = int(getattr(hwnd_window, "y", 0))
+            right = left + int(getattr(hwnd_window, "width", 0))
+            bottom = top + int(getattr(hwnd_window, "height", 0))
+        ref = np.array(ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True))[:, :, ::-1].astype(np.int16)
+        got = frame[:, :, :3].astype(np.int16)
+        h = min(got.shape[0], ref.shape[0])
+        w = min(got.shape[1], ref.shape[1])
+        ok = True
+        if h > 20 and w > 20:
+            diff = float(np.abs(got[:h:4, :w:4] - ref[:h:4, :w:4]).mean())
+            ok = diff <= threshold
+            if not ok:
+                _logger().warning(
+                    f"DXGI 帧与 GDI 相差 {diff:.1f}（HDR/色彩管理），跳过 DXGI")
+        _color_cache.update(key=key, ok=ok, ts=now)
+        return ok
     except Exception as exc:  # noqa: BLE001
         _logger().debug(f"window_color_ok skipped: {exc}")
-        ok = True
-
-    _color_cache.update(key=key, ok=ok, ts=now)
-    return ok
+        return True
 
 # --------------------------------------------------------------------------
 # 容错的 update_capture_method
@@ -481,13 +696,15 @@ def _make_update(capture_cls, bitblt_cls=None):
 # 色彩自检：HDR / 色彩管理下 DXGI 帧和 GDI 截图对不上
 # --------------------------------------------------------------------------
 def color_probe(tolerance: float = 8.0, stride: int = 8):
-    """全屏抽样对比 DXGI 帧和 GDI 截图。返回 (ok, diff, detail)。
+    """先查 Windows OS HDR 状态，再全屏抽样对比 DXGI 帧与 GDI 截图。返回 (ok, diff, detail)。
 
     显示器开 HDR 时，Desktop Duplication 拿到的是 HDR 缓冲（SDR 白点被抬到 ~2.5x），
-    而模板是按 SDR 截的：整片偏亮、模板全废。实测本机 rgb(30,90,200) 会变成
-    (255,184,70)，基本就是 ×2 后截断。
-    抽样要铺满全屏 —— 只看一小块可能正好落在纯色/纯黑区域而误判。
+    即使当时桌面静态无帧或画面偏暗也必须判定为 HDR 并切换到 DesktopBitBlt。
     """
+    hdr_on, hdr_detail = _windows_hdr_enabled(0)
+    if hdr_on:
+        return False, 999.0, f"Windows HDR 已开启 ({hdr_detail})"
+
     try:
         import dxcam
         import numpy as np
@@ -618,7 +835,11 @@ def install(config: dict = None) -> bool:
                 windows["capture_method"] = ["DesktopBitBlt", "WGC", "WGC_HDR", "BitBlt_RenderFull", "DXGI"]
                 effective = "DesktopBitBlt"
                 hdr_fallback = True
-                reason = f"检测到 HDR/色彩管理（{detail}），DXGI 色彩失真，已自动改用 DesktopBitBlt"
+                reason = (
+                    "检测到 Windows HDR 已开启，DXGI 已自动回退至 DesktopBitBlt"
+                    if "Windows HDR" in str(detail)
+                    else f"检测到 HDR/色彩管理（{detail}），DXGI 色彩失真，已自动改用 DesktopBitBlt"
+                )
                 _logger().warning(
                     f"DXGI 帧色彩与 GDI 不符（{detail}），多半是显示器开了 HDR/色彩管理；"
                     "本次启动改用 DesktopBitBlt（GDI 桌面抓取，颜色是 tone-map 好的 SDR）。"

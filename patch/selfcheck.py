@@ -673,6 +673,65 @@ def main() -> int:
     finally:
         stealth_options.save = orig_save_so
 
+    # ---------------- L2: HDR 检测与运行时守卫回归 ----------------
+    orig_hdr_fn = capture_dxcam._windows_hdr_enabled
+    orig_shared_cam = capture_dxcam.shared_camera
+    orig_cache_snapshot = dict(capture_dxcam._color_cache)
+    try:
+        # 1) OS HDR 开启且 dxcam.grab() 无帧时，color_probe() 仍必须返回 sane=False
+        capture_dxcam._windows_hdr_enabled = lambda hwnd=0: (True, "DISPLAY_TEST: enabled=True, bits=10")
+        capture_dxcam.shared_camera = lambda idx=0: types.SimpleNamespace(grab=lambda: None)
+        p_sane, p_diff, p_detail = capture_dxcam.color_probe()
+        check(
+            "OS HDR 开启且 dxcam 无帧时 color_probe() 仍判为 HDR",
+            (not p_sane) and p_diff == 999.0 and "Windows HDR" in p_detail,
+            f"sane={p_sane} diff={p_diff} detail={p_detail}",
+        )
+
+        # 2) window_color_ok() 不被 GDI 兜底帧欺骗（raw DXGI=None 不写缓存，OS HDR=True 直接判 False）
+        import numpy as np
+
+        hdr_win = type(
+            "HdrWin", (),
+            {"hwnd": 999999, "x": 0, "y": 0, "width": 160, "height": 90,
+             "real_x_offset": 0, "real_y_offset": 0, "real_width": 160, "real_height": 90},
+        )()
+        dx_test = capture_dxcam.DxcamCaptureMethod(hdr_win)
+        gdi_sentinel = np.full((90, 160, 4), 77, dtype=np.uint8)
+        dx_test._gdi = types.SimpleNamespace(do_get_frame=lambda: gdi_sentinel, close=lambda: None)
+        dx_test._grab_raw_once = lambda region: None
+        capture_dxcam._color_cache.update(key=None, ok=True, ts=0.0)
+        capture_dxcam._windows_hdr_enabled = lambda hwnd=0: (False, "HDR disabled")
+        w_ok_none = capture_dxcam.window_color_ok(dx_test, hdr_win)
+        cache_key_after_none = capture_dxcam._color_cache.get("key")
+
+        capture_dxcam._windows_hdr_enabled = lambda hwnd=0: (True, "DISPLAY_TEST: enabled=True")
+        w_ok_hdr = capture_dxcam.window_color_ok(dx_test, hdr_win)
+        check(
+            "window_color_ok() 不被 GDI 兜底帧欺骗",
+            w_ok_none is True and cache_key_after_none is None and w_ok_hdr is False,
+            f"w_ok_none={w_ok_none} cache_key={cache_key_after_none} w_ok_hdr={w_ok_hdr}",
+        )
+
+        # 3) DxcamCaptureMethod 运行时 HDR 守卫自动委托至 GDI（绝不调原始 DXGI）
+        def _fail_raw(_region):
+            raise AssertionError("HDR 开启时不应再走 _grab_raw_once")
+
+        dx_test._grab_raw_once = _fail_raw
+        dx_test._hdr_checked_hwnd = -1
+        dx_test._cached_frame = None
+        got_hdr_guard = dx_test.do_get_frame()
+        dx_test.close()
+        check(
+            "DxcamCaptureMethod 运行时 HDR 守卫自动委托至 GDI",
+            got_hdr_guard is not None and got_hdr_guard.shape == (90, 160, 4) and int(got_hdr_guard[0, 0, 0]) == 77,
+            f"shape={None if got_hdr_guard is None else got_hdr_guard.shape}",
+        )
+    finally:
+        capture_dxcam._windows_hdr_enabled = orig_hdr_fn
+        capture_dxcam.shared_camera = orig_shared_cam
+        capture_dxcam._color_cache.update(orig_cache_snapshot)
+
     # ---------------- 汇总 ----------------
     print()
     width = max(len(n) for n, _, _ in RESULT)
