@@ -67,6 +67,9 @@ robocopy $src $Out /E /NFL /NDL /NJH /NJS /MT:16 `
         "logs" "screenshots" "configs" "cache" ".update_backup" `
         "docs" "readme" "tests" ".github" ".agents" ".codex" "tools" "__pycache__" | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy app 失败 exit=$LASTEXITCODE" }
+if (-not (Test-Path (Join-Path $Out ".update_manifest.json"))) {
+    Write-Warning "打包目录缺少 .update_manifest.json，便携版首次点击更新可能会全量拉取上游文件。"
+}
 
 Step "3/6 复制依赖（直接从 .venv 拷，不联网）"
 robocopy "$src\.venv\Lib\site-packages" "$Out\runtime\Lib\site-packages" /E /NFL /NDL /NJH /NJS /MT:16 | Out-Null

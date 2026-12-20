@@ -114,6 +114,10 @@ def main() -> int:
           and list(links_default.keys()) == ["github"]
           and links_default.get("github") == "https://github.com/qwe4559999/DisplayHelper",
           str(config.get("links")))
+    cfg_mirror_probe = {"mirrorchyan_rid": "okww", "links": {}, "windows": {}}
+    mask_identity._neutralize(cfg_mirror_probe, randomize=True)
+    check("early() 清除 mirrorchyan_rid",
+          "mirrorchyan_rid" not in cfg_mirror_probe and "mirrorchyan_rid" not in config)
     check("Night Light 已关", config["windows"]["check_night_light"] is False)
     check("Auto HDR 已关", config["windows"]["check_auto_hdr"] is False)
 
@@ -157,7 +161,8 @@ def main() -> int:
     check("show_title_bar 已失效(hwnd_window)", hw.show_title_bar(0) is None)
     check("resize_window 已失效(util.window)", win.resize_window(0, 1, 1) is None)
     check("resize_window 已失效(hwnd_window)", hw.resize_window(0, 1, 1) is None)
-    check("try_resize_to 已关", hw.HwndWindow.try_resize_to(object(), [(1920, 1080)]) is False)
+    check("try_resize_to 已关",
+          hw.HwndWindow.try_resize_to(object(), [(1920, 1080)], force=True) is False)
     check("handle_mute 已关", hw.HwndWindow.handle_mute(object(), True) is None)
     check("set_mute_state 已关", hw.set_mute_state(0, 1) is None)
 
@@ -349,8 +354,9 @@ def main() -> int:
 
     cls.post(fake, 0x0100, 0x57, 0)      # WM_KEYDOWN
     cls.activate(fake)
+    cls.try_activate(fake, force=True)
     cls.on_run(fake)
-    check("post/activate 不再发 WM_*（否则会触发 _Bomb）", True)
+    check("post/activate/try_activate 不再发 WM_*（否则会触发 _Bomb）", True)
 
     # _ALLOW_POST 放行测试（需临时把 post 底层恢复，再验证 _ALLOW_POST=True 可透传）
     post_calls = []
@@ -522,22 +528,30 @@ def main() -> int:
     _orig_so_load = _so2.load
     _so2.load = lambda: {**_orig_so_load(), "Echo Dry Run": True}
     try:
-        # 构造最小替身触发 dry_run + unmatched + rule_ok=False
-        dummy_echo_task = types.SimpleNamespace(
-            config={"有效词条": ["暴击"], "必须有双爆": True, "双爆总计>=": 13.8, "有效词条>=": 3,
-                    "第一条必须为有效词条": False, "双爆出现之前必须全有效词条": False},
-            fail_reason="",
-            info_set=lambda *a, **k: None,
-            log_info=lambda *a, **k: None,
-            log_debug=lambda *a, **k: None,
-            tr=lambda s: s,
-        )
+        # 构造最小 EnhanceEchoTask 实例（继承 _stat_group_failure 等上游内部方法），触发 dry_run + unmatched + rule_ok=False
+        dummy_echo_task = EnhanceEchoTask.__new__(EnhanceEchoTask)
+        dummy_echo_task.config = {
+            "有效词条": ["暴击"],
+            "Alternate Substats": [],
+            "必须有双爆": True,
+            "双爆总计>=": 13.8,
+            "有效词条>=": 3,
+            "第一条必须为有效词条": True,
+            "双爆出现之前必须全有效词条": False,
+        }
+        dummy_echo_task.fail_reason = ""
+        dummy_echo_task.info_set = lambda *a, **k: None
+        dummy_echo_task.log_info = lambda *a, **k: None
+        dummy_echo_task.log_debug = lambda *a, **k: None
+        dummy_echo_task.tr = lambda s: s
         res = EnhanceEchoTask.check_echo_stats(
             dummy_echo_task,
             [Box(0, 0, 10, 10, name="生命")],
             [Box(0, 0, 10, 10, name="100")],
         )
-        check("echo_auto dry-run 未匹配模板不抛未捕获异常", res is True, str(res))
+        check("echo_auto dry-run 未匹配模板不抛未捕获异常",
+              res is True and dummy_echo_task.fail_reason == "首条无效",
+              f"res={res} fail_reason={dummy_echo_task.fail_reason!r}")
     except Exception as exc:  # noqa: BLE001
         check("echo_auto dry-run 未匹配模板不抛未捕获异常", False, repr(exc))
     finally:

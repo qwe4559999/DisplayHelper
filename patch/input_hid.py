@@ -924,10 +924,10 @@ def install(config: dict, settings: dict = None, port: Optional[str] = None, bau
             time.sleep(0.01)
 
     # ---------- 激活 / 消息 / 销毁 ----------
-    def try_activate(self):
+    def try_activate(self, force=False):
         # 真激活，不再伪造 WM_ACTIVATE
         try:
-            if not self.hwnd_window.is_foreground():
+            if force or not self.hwnd_window.is_foreground():
                 self.hwnd_window.bring_to_front()
         except Exception:
             pass

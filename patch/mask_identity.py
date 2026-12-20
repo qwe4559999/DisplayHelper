@@ -130,16 +130,16 @@ def _patch_window_writes() -> None:
     """
     import ok.util.window as win
 
-    win.show_title_bar = lambda hwnd: None
-    win.resize_window = lambda hwnd, width, height: None
+    win.show_title_bar = lambda *a, **kw: None
+    win.resize_window = lambda *a, **kw: None
 
     import ok.device.capture_methods.hwnd_window as hw
 
-    hw.show_title_bar = lambda hwnd: None
-    hw.resize_window = lambda hwnd, width, height: None
+    hw.show_title_bar = lambda *a, **kw: None
+    hw.resize_window = lambda *a, **kw: None
 
     if hasattr(hw, "HwndWindow"):
-        hw.HwndWindow.try_resize_to = lambda self, resize_to: False
+        hw.HwndWindow.try_resize_to = lambda self, *a, **kw: False
 
 
 # --------------------------------------------------------------------------
@@ -148,10 +148,10 @@ def _patch_window_writes() -> None:
 def _patch_mute() -> None:
     import ok.device.capture_methods.hwnd_window as hw
 
-    hw.get_mute_state = lambda hwnd: 0
-    hw.set_mute_state = lambda hwnd, mute: None
+    hw.get_mute_state = lambda *a, **kw: 0
+    hw.set_mute_state = lambda *a, **kw: None
     if hasattr(hw, "HwndWindow"):
-        hw.HwndWindow.handle_mute = lambda self, mute=None: None
+        hw.HwndWindow.handle_mute = lambda self, *a, **kw: None
         original_init = hw.HwndWindow.__init__
 
         def __init__(self, *args, **kwargs):
@@ -688,6 +688,8 @@ def _neutralize(config: dict, randomize: bool = True) -> None:
         }
     }
     config.pop("update_pyappify", None)
+    config.pop("mirrorchyan_rid", None)
+    config.pop("mirrorchyan_cdk", None)
     app_icon = os.path.join(_ROOT, "patch", "assets", "app_icon.png")
     fallback_icon = os.path.join(_ROOT, "icons", "tasks", "diagnosis.png")
     if os.path.isfile(app_icon):

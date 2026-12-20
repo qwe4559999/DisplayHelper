@@ -11,6 +11,7 @@ console_page.py — 「运行概览」页面（主窗口嵌入 / 独立恢复窗
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -19,31 +20,88 @@ import threading
 import time
 
 import shiboken6
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QLineEdit,
     QPlainTextEdit,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from ok.ui.qt.kit import Button, Card, Label, Pill, ProgressRing, StatusDot, Switch, confirm, show_toast, theme
+from ok.ui.qt.kit import Button, Card, Dialog, Label, Pill, ProgressRing, StatusDot, Switch, confirm, show_toast, theme
 
-PATCH_VERSION = "2.0"
+PATCH_VERSION = "2.1"
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
+RELEASE_LATEST_URL = "https://github.com/qwe4559999/DisplayHelper/releases/latest"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 BOOT_LOG_PATH = os.path.join(ROOT, "logs", "stealth-boot.log")
+UPDATER_PREFS_PATH = os.path.join(ROOT, "configs", "updater_ui.json")
+BACKUP_META_PATH = os.path.join(ROOT, ".update_backup", "meta.json")
 _SUMMARY_RE = re.compile(r"(\d+\s*/\s*\d+)")
+_RELEASE_RE = re.compile(r"\[release\]\s+latest=(\S+)(?:\s+url=(\S+))?")
+
+
+def _cli_python(executable: str) -> str:
+    """CLI 维护子进程优先选用同级 python.exe（配合 CREATE_NO_WINDOW 不闪黑框且避免 pythonw 管道异常）。"""
+    exe = executable or sys.executable
+    if os.name == "nt" and os.path.basename(exe).lower() == "pythonw.exe":
+        sibling = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.isfile(sibling):
+            return sibling
+    return exe
+
+
+def _load_updater_prefs() -> dict:
+    defaults = {
+        "include_assets": True,
+        "sync_deps": False,
+        "mirror": os.environ.get("OKWW_GITHUB_PROXY", "").strip(),
+    }
+    try:
+        with open(UPDATER_PREFS_PATH, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+        if isinstance(data, dict):
+            defaults["include_assets"] = bool(data.get("include_assets", True))
+            defaults["sync_deps"] = bool(data.get("sync_deps", False))
+            if "mirror" in data:
+                defaults["mirror"] = str(data.get("mirror") or "").strip()
+    except (OSError, ValueError):
+        pass
+    return defaults
+
+
+def _save_updater_prefs(prefs: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(UPDATER_PREFS_PATH), exist_ok=True)
+        with open(UPDATER_PREFS_PATH, "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "include_assets": bool(prefs.get("include_assets", True)),
+                    "sync_deps": bool(prefs.get("sync_deps", False)),
+                    "mirror": str(prefs.get("mirror") or "").strip(),
+                },
+                fp,
+                ensure_ascii=False,
+                indent=2,
+            )
+    except OSError:
+        pass
+
+
+def _has_update_backup() -> bool:
+    return os.path.isfile(BACKUP_META_PATH)
 
 
 def _is_admin() -> bool:
@@ -458,11 +516,14 @@ class ConsoleController(QObject):
             except Exception:  # noqa: BLE001
                 pass
 
-    def run_job(self, kind: str) -> None:
+    def run_job(self, kind: str, extra_args: list[str] | None = None, label_override: str = "") -> None:
         mapping = {
             "selfcheck": ("patch\\selfcheck.py", "补丁自检"),
             "audit": ("patch\\audit.py", "暴露面审计"),
             "update": ("patch\\updater.py", "上游更新"),
+            "update_check": ("patch\\updater.py", "检查上游差异"),
+            "rollback": ("patch\\updater.py", "回滚上次更新"),
+            "check_release": ("patch\\updater.py", "检查本体新版"),
         }
         if kind not in mapping:
             return
@@ -470,17 +531,57 @@ class ConsoleController(QObject):
             self.toast("任务进行中", "请等待当前任务完成或先点击取消。", "warning")
             return
 
-        script, label = mapping[kind]
+        script, default_label = mapping[kind]
+        label = label_override or default_label
         self.job = kind
+        self._job_label = label
         self._job_lines: list[str] = []
+        self._job_error_handled = False
         self._emit_safe(self.job_state_changed, f"正在运行{label}…", True)
         self.log(f"[job] 开始{label}…", "muted")
 
         self.proc = self._make_process()
-        args = ["-OO", script]
-        if kind == "update":
-            args.extend(["--apply", "--skip-assets"])
-        self.proc.start(self.python, args)
+        args = ["-u", "-OO", script]
+        if extra_args is not None:
+            args.extend(extra_args)
+        elif kind == "update":
+            args.extend(["--apply"])
+        elif kind == "update_check":
+            args.extend(["--check"])
+        elif kind == "rollback":
+            args.extend(["--rollback"])
+        elif kind == "check_release":
+            args.extend(["--check-release"])
+        self.proc.start(_cli_python(self.python), args)
+
+    def run_update_action(
+        self,
+        *,
+        apply: bool,
+        include_assets: bool = True,
+        sync_deps: bool = False,
+        mirror: str = "",
+    ) -> None:
+        args = ["--apply" if apply else "--check"]
+        if not include_assets:
+            args.append("--skip-assets")
+        if apply and sync_deps:
+            args.append("--sync-deps")
+        mirror_clean = mirror.strip()
+        if mirror_clean:
+            args.extend(["--mirror", mirror_clean])
+        kind = "update" if apply else "update_check"
+        label = "应用上游更新" if apply else "检查上游差异"
+        self.run_job(kind, extra_args=args, label_override=label)
+
+    def run_rollback(self) -> None:
+        self.run_job("rollback", extra_args=["--rollback"], label_override="回滚上次更新")
+
+    def check_release(self, mirror: str = "") -> None:
+        args = ["--check-release"]
+        if mirror.strip():
+            args.extend(["--mirror", mirror.strip()])
+        self.run_job("check_release", extra_args=args, label_override="检查本体新版")
 
     def _make_process(self) -> QProcess:
         proc = QProcess(self)
@@ -488,6 +589,7 @@ class ConsoleController(QObject):
         proc.setWorkingDirectory(ROOT)
         proc.readyReadStandardOutput.connect(self._read_output)
         proc.finished.connect(self._on_finished)
+        proc.errorOccurred.connect(self._on_process_error)
         try:
             proc.setCreateProcessArgumentsModifier(
                 lambda args: setattr(args, "flags", args.flags | CREATE_NO_WINDOW)
@@ -496,6 +598,7 @@ class ConsoleController(QObject):
             pass
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8")
+        env.insert("PYTHONUNBUFFERED", "1")
         env.insert("PYTHONDONTWRITEBYTECODE", "1")
         proc.setProcessEnvironment(env)
         return proc
@@ -508,28 +611,93 @@ class ConsoleController(QObject):
             self._job_lines.append(line)
             self.log(line)
 
+    def _on_process_error(self, error) -> None:
+        # 仅在进程启动失败或崩溃且不会触发 finished 时释放忙碌锁
+        if error == QProcess.ProcessError.FailedToStart:
+            job_label = getattr(self, "_job_label", "") or "任务"
+            msg = self.proc.errorString() if self.proc is not None else "无法启动子进程"
+            self._job_error_handled = True
+            self.job = ""
+            self.proc = None
+            self._emit_safe(self.job_state_changed, "", False)
+            self.log(f"[job] {job_label}启动失败：{msg}", "err")
+            self.toast(f"{job_label}失败", f"无法启动子进程：{msg}", "danger")
+
     def _on_finished(self, code: int, _status) -> None:
+        if getattr(self, "_job_error_handled", False):
+            self._job_error_handled = False
+            return
+        # 读取退出前最后缓冲的字节，确保尾部不丢行
+        self._read_output()
         job = self.job
+        label = getattr(self, "_job_label", "") or {
+            "selfcheck": "补丁自检",
+            "audit": "暴露面审计",
+            "update": "上游更新",
+            "update_check": "检查上游差异",
+            "rollback": "回滚上次更新",
+            "check_release": "检查本体新版",
+        }.get(job, "任务")
         self.job = ""
         self.proc = None
         self._emit_safe(self.job_state_changed, "", False)
 
-        names = {"selfcheck": "补丁自检", "audit": "暴露面审计", "update": "上游更新"}
-        label = names.get(job, "任务")
-        summary = self._extract_job_summary(job, code)
+        summary, tone = self._extract_job_outcome(job, code)
         self.log(f"[job] {label}{'完成' if code == 0 else '异常结束'}（exit={code}）", "ok" if code == 0 else "err")
-        self.toast(label, summary, "success" if code == 0 else "danger")
-        if job in ("update", "selfcheck"):
+        self.toast(label, summary, tone)
+        if job in ("update", "rollback", "selfcheck"):
             self.refresh_status()
 
-    def _extract_job_summary(self, job: str, code: int) -> str:
-        tail = "\n".join(getattr(self, "_job_lines", [])[-8:])
-        match = _SUMMARY_RE.search(tail)
-        if job == "selfcheck" and match:
-            return f"自检结果：{match.group(1)}（exit={code}）"
+    def _extract_job_outcome(self, job: str, code: int) -> tuple[str, str]:
+        lines = getattr(self, "_job_lines", [])
+        full_text = "\n".join(lines)
+        tail = "\n".join(lines[-12:])
+
+        if job == "selfcheck":
+            match = _SUMMARY_RE.search(tail)
+            if match:
+                return f"自检结果：{match.group(1)}（exit={code}）", ("success" if code == 0 else "danger")
+
+        if job == "check_release":
+            m = _RELEASE_RE.search(full_text)
+            if code == 0 and m:
+                tag = m.group(1)
+                return f"GitHub 最新本体版本：{tag}（可前往 Releases 下载安装包）", "accent"
+            if code != 0:
+                return "检查本体版本失败，请检查网络或配置 GitHub 加速镜像。", "warning"
+
+        if job in ("update", "update_check"):
+            if code == 0:
+                if "已经是最新" in full_text:
+                    return "上游代码已是最新，无需更新。", "success"
+                if job == "update_check":
+                    for line in reversed(lines):
+                        if "需要更新" in line:
+                            return line.strip(), "accent"
+                    return "差异检查完成，请查看下方输出清单。", "accent"
+                if "依赖同步完成" in full_text:
+                    return "上游更新与 Python 依赖同步均已完成并通过自检，重启主程序生效。", "success"
+                if (
+                    "[deps]" in full_text
+                    or "requirements.txt" in full_text
+                ) and any(k in full_text for k in ("检测到核心依赖", "依赖版本变化", "依赖", "sync-deps")):
+                    return "上游更新完成，检测到核心依赖变化；建议勾选「同步 Python 依赖」或更新本体安装包，重启生效。", "warning"
+                return "上游更新完成并已通过补丁自检，重启主程序生效。", "success"
+
+            if "自动回滚" in full_text or "已回滚" in full_text:
+                return "补丁自检未通过，已自动回滚到更新前状态（请查看下方 [FAIL] 详情）。", "danger"
+            if any(k in full_text for k in ("限流", "403", "超时", "timeout", "ProxyError", "ConnectionError", "下载失败")):
+                return "网络访问 GitHub 受限或超时，请在更新弹窗填写 GitHub 加速镜像后重试。", "warning"
+            return f"更新未完成（exit={code}），请查看下方输出详情。", "danger"
+
+        if job == "rollback":
+            if code == 0:
+                return "已回滚到上次更新前的文件状态，重启主程序生效。", "success"
+            return "没有可用的更新备份或回滚失败。", "warning"
+
         if code == 0:
-            return "执行完成，可展开下方输出查看详情。"
-        return f"执行失败（exit={code}），请查看下方输出。"
+            return "执行完成，可展开下方输出查看详情。", "success"
+        return f"执行失败（exit={code}），请查看下方输出。", "danger"
 
     # ---------------- 异步诊断与快捷操作 ----------------
     def toggle_reshade(self) -> None:
@@ -1023,15 +1191,22 @@ class ConsolePage(QWidget):
         self._dividers.append(div)
         lay.addWidget(div)
 
-        # 分组 2：维护与目录
+        # 分组 2：维护与更新
         maint_row = QHBoxLayout()
         maint_row.setSpacing(8)
         maint_row.addWidget(Label("维护", "caption", card))
         maint_row.addSpacing(4)
-        btn_update = Button("检查上游更新", icon="download", variant="subtle", size="small", parent=card)
-        btn_update.clicked.connect(self._confirm_update)
+        btn_update = Button("更新上游", icon="download", variant="secondary", size="small", parent=card)
+        btn_update.setToolTip("检查或应用上游任务代码与图片素材更新（含镜像/依赖/回滚选项）")
+        btn_update.clicked.connect(self._open_update_dialog)
         self._action_buttons.append(btn_update)
         maint_row.addWidget(btn_update)
+
+        btn_release = Button("检查本体新版", icon="link", variant="subtle", size="small", parent=card)
+        btn_release.setToolTip("检查 DisplayHelper 本体 GitHub Releases 最新版本")
+        btn_release.clicked.connect(self._run_check_release)
+        self._action_buttons.append(btn_release)
+        maint_row.addWidget(btn_release)
 
         btn_boot = Button("启动日志", icon="file", variant="subtle", size="small", parent=card)
         btn_boot.clicked.connect(self._show_boot_log)
@@ -1094,16 +1269,85 @@ class ConsolePage(QWidget):
         self.set_output_expanded(True)
         self.controller.show_boot_log()
 
-    def _confirm_update(self) -> None:
-        ok = confirm(
+    def _run_check_release(self) -> None:
+        prefs = _load_updater_prefs()
+        self.set_output_expanded(True)
+        self.controller.check_release(mirror=prefs.get("mirror", ""))
+
+    def _open_update_dialog(self) -> None:
+        prefs = _load_updater_prefs()
+        dlg = Dialog(
             self,
-            "检查并应用上游更新？",
-            "将同步上游代码并在完成后自动运行补丁自检；如自检失败会自动回滚。",
-            ok_text="开始更新",
+            "上游热更新与版本管理",
+            "「更新上游」仅同步上游游戏任务脚本与识别素材，并在完成后自动自检（失败自动回滚）；"
+            "补丁本体、界面与运行环境升级请通过 GitHub Releases 获取最新安装包。",
+            ok_text="立即更新",
+            cancel_text="取消",
+            width=520,
         )
-        if ok:
+
+        cb_assets = QCheckBox("同步图片与识别素材（assets/，游戏大版本更新建议勾选）", dlg.panel)
+        cb_assets.setChecked(bool(prefs.get("include_assets", True)))
+        dlg.body.addWidget(cb_assets)
+
+        cb_deps = QCheckBox("同步 Python 依赖（--sync-deps，requirements.txt 变更时自动安装）", dlg.panel)
+        cb_deps.setChecked(bool(prefs.get("sync_deps", False)))
+        dlg.body.addWidget(cb_deps)
+
+        mirror_box = QVBoxLayout()
+        mirror_box.setContentsMargins(0, 4, 0, 0)
+        mirror_box.setSpacing(4)
+        mirror_box.addWidget(Label("GitHub 加速镜像前缀（可选，留空直连）", "caption", dlg.panel))
+        mirror_edit = QLineEdit(str(prefs.get("mirror") or ""), dlg.panel)
+        mirror_edit.setPlaceholderText("例如：https://ghproxy.net/  （直连失败或超时时填写）")
+        mirror_edit.setClearButtonEnabled(True)
+        mirror_box.addWidget(mirror_edit)
+        dlg.body.addLayout(mirror_box)
+
+        # 底部快捷链接：检查本体 Release / 打开 Releases 页面 / 手动回滚（有备份时）
+        extra_row = QHBoxLayout()
+        extra_row.setContentsMargins(0, 4, 0, 0)
+        extra_row.setSpacing(8)
+        btn_rel = Button("打开本体 Releases 页面", icon="link", variant="subtle", size="small", parent=dlg.panel)
+        btn_rel.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASE_LATEST_URL)))
+        extra_row.addWidget(btn_rel)
+        if _has_update_backup():
+            btn_rb = Button("回滚上次更新", icon="reset", variant="subtle", size="small", parent=dlg.panel)
+            btn_rb.clicked.connect(lambda: dlg._finish(False, "rollback"))
+            extra_row.addWidget(btn_rb)
+        extra_row.addStretch(1)
+        dlg.body.addLayout(extra_row)
+
+        dlg.add_button("check_only", "仅检查差异", variant="secondary")
+
+        accepted = dlg.exec()
+        choice = dlg.choice
+        new_prefs = {
+            "include_assets": cb_assets.isChecked(),
+            "sync_deps": cb_deps.isChecked(),
+            "mirror": mirror_edit.text().strip(),
+        }
+        dlg.deleteLater()
+
+        if accepted or choice == "check_only":
+            _save_updater_prefs(new_prefs)
             self.set_output_expanded(True)
-            self.controller.run_job("update")
+            self.controller.run_update_action(
+                apply=bool(accepted),
+                include_assets=new_prefs["include_assets"],
+                sync_deps=new_prefs["sync_deps"],
+                mirror=new_prefs["mirror"],
+            )
+        elif choice == "rollback":
+            if confirm(
+                self,
+                "回滚上次上游更新？",
+                "将把受管文件恢复至上次更新前的备份状态。",
+                ok_text="确认回滚",
+                danger=True,
+            ):
+                self.set_output_expanded(True)
+                self.controller.run_rollback()
 
     def toggle_output(self) -> None:
         self.set_output_expanded(not self._output_expanded)

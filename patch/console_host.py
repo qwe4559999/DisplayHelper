@@ -22,11 +22,19 @@ import sys
 import zipfile
 from pathlib import Path
 
-__all__ = ["get_ui_identity", "install_in_okww", "patch_connection_ui", "patch_log_page", "standalone_main"]
+__all__ = [
+    "get_ui_identity",
+    "install_in_okww",
+    "patch_about_tab",
+    "patch_connection_ui",
+    "patch_log_page",
+    "standalone_main",
+]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IDENTITY_PATH = os.path.join(ROOT, "configs", "identity.json")
 GEOMETRY_PATH = os.path.join(ROOT, "configs", "console_window.json")
+RELEASE_LATEST_URL = "https://github.com/qwe4559999/DisplayHelper/releases/latest"
 
 
 def get_ui_identity() -> dict:
@@ -244,6 +252,129 @@ def patch_log_page() -> bool:
 
     cls.__init__ = _patched_init
     cls.poll = _patched_poll
+    cls._stealth_patched = True
+    return True
+
+
+def _sanitize_about_tab_instance(about_tab, main_window=None) -> None:
+    """清理 AboutTab 中的失效上游更新卡、MirrorChyan 卡与 Other Projects 泄露列表，并替换为真实更新入口。"""
+    if about_tab is None or getattr(about_tab, "_stealth_sanitized", False):
+        return
+    try:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+        from ok.ui.qt.kit import Button, Label
+
+        sections = list(getattr(about_tab, "sections", None) or [])
+        update_card = getattr(about_tab, "update_card", None)
+        mirror_card = getattr(about_tab, "mirrorchyan_card", None)
+        other_titles = {"other projects", "其他项目", "其它项目"}
+        update_titles = {"app update", "应用更新", "软件更新"}
+        mirror_titles = {"mirrorchyan", "mirror酱"}
+
+        replaced_update_section = None
+        for sec in sections:
+            widget = getattr(sec, "widget", None)
+            title_lbl = getattr(sec, "titleLabel", None)
+            title_low = (title_lbl.text() if title_lbl is not None else "").strip().lower()
+            w_cls = type(widget).__name__.lower() if widget is not None else ""
+
+            is_update = (
+                (update_card is not None and widget is update_card)
+                or "updatecard" in w_cls
+                or title_low in update_titles
+            )
+            is_mirror = (
+                (mirror_card is not None and widget is mirror_card)
+                or "mirror" in w_cls
+                or title_low in mirror_titles
+            )
+            is_other = title_low in other_titles or (
+                widget is not None
+                and any(
+                    type(child).__name__ == "ProjectCard"
+                    for child in widget.findChildren(QWidget)
+                )
+            )
+
+            if is_update:
+                sec.hide()
+                if replaced_update_section is None:
+                    replaced_update_section = sec
+            elif is_mirror or is_other:
+                sec.hide()
+
+        # 在原“应用更新”位置插入真实有效的更新引导卡片（指向运行概览更新工具与 GitHub Releases）
+        layout = getattr(about_tab, "vBoxLayout", None)
+        if layout is not None and hasattr(about_tab, "_add_section"):
+            guide = QWidget(about_tab)
+            g_lay = QVBoxLayout(guide)
+            g_lay.setContentsMargins(0, 0, 0, 0)
+            g_lay.setSpacing(10)
+            g_lay.addWidget(
+                Label(
+                    "上游任务与素材热更新请在「运行概览 → 更新上游」中执行；"
+                    "软件本体与运行环境升级请前往 GitHub Releases 获取最新安装包。",
+                    "secondary",
+                    guide,
+                    word_wrap=True,
+                )
+            )
+            btn_row = QHBoxLayout()
+            btn_row.setContentsMargins(0, 0, 0, 0)
+            btn_row.setSpacing(8)
+
+            def _open_overview_updater():
+                mw = main_window or about_tab.window()
+                page = getattr(mw, "stealth_console_page", None)
+                if page is not None and hasattr(mw, "switch_to"):
+                    mw.switch_to(page)
+                    if hasattr(page, "_open_update_dialog"):
+                        page._open_update_dialog()
+
+            btn_upstream = Button("前往更新上游", icon="download", variant="primary", size="small", parent=guide)
+            btn_upstream.clicked.connect(_open_overview_updater)
+            btn_row.addWidget(btn_upstream)
+
+            btn_release = Button("打开本体 Releases", icon="link", variant="secondary", size="small", parent=guide)
+            btn_release.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASE_LATEST_URL)))
+            btn_row.addWidget(btn_release)
+            btn_row.addStretch(1)
+            g_lay.addLayout(btn_row)
+
+            new_sec = about_tab._add_section("版本与更新", guide, card=True)
+            if replaced_update_section is not None:
+                idx = layout.indexOf(replaced_update_section)
+                if idx >= 0:
+                    layout.removeWidget(new_sec)
+                    layout.insertWidget(idx, new_sec)
+
+        about_tab._stealth_sanitized = True
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def patch_about_tab() -> bool:
+    """运行时修补 ok-script AboutTab：屏蔽失效的 pyappify 更新卡与泄露的 Other Projects 列表。"""
+    try:
+        from ok.ui.qt.about import AboutTab as about_mod
+    except Exception:  # noqa: BLE001
+        return False
+
+    cls = about_mod.AboutTab
+    if getattr(cls, "_stealth_patched", False):
+        return True
+
+    orig_init = cls.__init__
+    cls._other_projects = staticmethod(lambda config: [])
+
+    def _patched_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        _sanitize_about_tab_instance(self)
+
+    cls.__init__ = _patched_init
     cls._stealth_patched = True
     return True
 
@@ -589,6 +720,7 @@ def install_in_okww() -> bool:
         return False
 
     patch_log_page()
+    patch_about_tab()
     patch_connection_ui()
 
     window_cls = mw.MainWindow
@@ -606,6 +738,11 @@ def install_in_okww() -> bool:
             from patch.console_page import ConsoleController, ConsolePage
 
             _rename_strategy_tab(self)
+            try:
+                if hasattr(self, "about_tab") and self.about_tab is not None:
+                    _sanitize_about_tab_instance(self.about_tab, main_window=self)
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 if hasattr(self, "log_page") and self.log_page is not None:
                     resolved_log = _resolve_active_log_file()
